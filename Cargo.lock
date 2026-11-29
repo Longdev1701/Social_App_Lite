@@ -1092,6 +1092,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "lite-core"
+version = "2.0.0"
+dependencies = [
+ "webview2-com",
+ "windows",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1991,6 +2000,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
 
 [[package]]
+name = "social-lite"
+version = "2.0.0"
+dependencies = [
+ "lite-core",
+ "tao",
+ "webview2-com",
+ "windows",
+ "windows-sys 0.59.0",
+ "winres",
+ "wry",
+]
+
+[[package]]
 name = "soup3"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2866,8 +2888,9 @@ dependencies = [
 
 [[package]]
 name = "zalo-lite"
-version = "1.2.1"
+version = "2.0.0"
 dependencies = [
+ "lite-core",
  "tao",
  "windows-sys 0.59.0",
  "winres",

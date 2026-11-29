@@ -1,8 +1,10 @@
 <#
 .SYNOPSIS
-    Go cai dat Zalo Lite (Rust Edition) khoi Windows.
+    Go cai dat Zalo Lite hoac Social Lite khoi Windows mot cach doc lap.
 #>
 param(
+    [ValidateSet("zalo", "social", "all")]
+    [string]$App = "zalo",
     [switch]$RemoveUserData,
     [switch]$Silent
 )
@@ -10,59 +12,84 @@ param(
 $ErrorActionPreference = "SilentlyContinue"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-Write-Host "==============================================" -ForegroundColor Yellow
-Write-Host "  Zalo Lite (Rust Edition) - Uninstaller" -ForegroundColor Yellow
-Write-Host "==============================================" -ForegroundColor Yellow
-Write-Host ""
+function Uninstall-Edition([hashtable]$Cfg) {
+    $ProcName    = $Cfg.ProcName
+    $DisplayName = $Cfg.DisplayName
+    $FolderName  = $Cfg.FolderName
+    $RegName     = $Cfg.RegName
 
-# 1. Stop running process
-$Running = Get-Process -Name "zalo-lite" -ErrorAction SilentlyContinue
-if ($Running) {
-    Write-Host "[*] Dang dong Zalo Lite..." -ForegroundColor Cyan
-    $Running | Stop-Process -Force
-    Start-Sleep -Milliseconds 600
+    Write-Host "==============================================" -ForegroundColor Yellow
+    Write-Host "  $DisplayName - Uninstaller" -ForegroundColor Yellow
+    Write-Host "==============================================" -ForegroundColor Yellow
+    Write-Host ""
+
+    $Running = Get-Process -Name $ProcName -ErrorAction SilentlyContinue
+    if ($Running) {
+        Write-Host "[*] Dang dong $DisplayName..." -ForegroundColor Cyan
+        $Running | Stop-Process -Force
+        Start-Sleep -Milliseconds 600
+    }
+
+    $RunKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+    if (Get-ItemProperty -Path $RunKey -Name $RegName -ErrorAction SilentlyContinue) {
+        Remove-ItemProperty -Path $RunKey -Name $RegName -ErrorAction SilentlyContinue
+        Write-Host "[+] Da tat tu khoi dong cung Windows ($RegName)." -ForegroundColor Green
+    }
+
+    $DesktopLnk = Join-Path ([Environment]::GetFolderPath("Desktop")) "$DisplayName.lnk"
+    $StartMenuDir = Join-Path ([Environment]::GetFolderPath("Programs")) $DisplayName
+    if (Test-Path $DesktopLnk) { Remove-Item -Force $DesktopLnk }
+    if (Test-Path $StartMenuDir) { Remove-Item -Recurse -Force $StartMenuDir }
+    Write-Host "[+] Da xoa shortcut Desktop & Start Menu." -ForegroundColor Green
+
+    $AppDir = Join-Path $env:LOCALAPPDATA "$FolderName\app"
+    if (Test-Path $AppDir) {
+        Remove-Item -Recurse -Force $AppDir
+        Write-Host "[+] Da xoa thu muc ung dung: $AppDir" -ForegroundColor Green
+    }
+
+    $UserDataDir = Join-Path $env:LOCALAPPDATA "$FolderName\UserData"
+    $DeleteData = $RemoveUserData.IsPresent
+    if (-not $Silent -and -not $RemoveUserData -and (Test-Path $UserDataDir)) {
+        $Ans = Read-Host "Ban co muon xoa luon du lieu dang nhap & cache tai $UserDataDir? [y/N]"
+        if ($Ans -match "^[Yy]") {
+            $DeleteData = $true
+        }
+    }
+
+    if ($DeleteData -and (Test-Path $UserDataDir)) {
+        Remove-Item -Recurse -Force $UserDataDir
+        $BaseDir = Join-Path $env:LOCALAPPDATA $FolderName
+        if ((Test-Path $BaseDir) -and -not (Get-ChildItem $BaseDir)) {
+            Remove-Item -Force $BaseDir
+        }
+        Write-Host "[+] Da xoa du lieu dang nhap & cache." -ForegroundColor Green
+    }
+
+    Write-Host ""
+    Write-Host "Go cai dat $DisplayName hoan tat!" -ForegroundColor Green
 }
 
-# 2. Remove Startup registry entry
-$RunKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
-if (Get-ItemProperty -Path $RunKey -Name "ZaloLite" -ErrorAction SilentlyContinue) {
-    Remove-ItemProperty -Path $RunKey -Name "ZaloLite" -ErrorAction SilentlyContinue
-    Write-Host "[+] Da tat tu khoi dong cung Windows." -ForegroundColor Green
+$ZaloCfg = @{
+    ProcName    = "zalo-lite"
+    DisplayName = "Zalo Lite"
+    FolderName  = "ZaloLite"
+    RegName     = "ZaloLite"
 }
 
-# 3. Remove shortcuts
-$DesktopLnk = Join-Path ([Environment]::GetFolderPath("Desktop")) "Zalo Lite.lnk"
-$StartMenuDir = Join-Path ([Environment]::GetFolderPath("Programs")) "Zalo Lite"
-
-if (Test-Path $DesktopLnk) { Remove-Item -Force $DesktopLnk }
-if (Test-Path $StartMenuDir) { Remove-Item -Recurse -Force $StartMenuDir }
-Write-Host "[+] Da xoa shortcut Desktop & Start Menu." -ForegroundColor Green
-
-# 4. Remove app binaries
-$AppDir = Join-Path $env:LOCALAPPDATA "ZaloLite\app"
-if (Test-Path $AppDir) {
-    Remove-Item -Recurse -Force $AppDir
-    Write-Host "[+] Da xoa thu muc ung dung: $AppDir" -ForegroundColor Green
+$SocialCfg = @{
+    ProcName    = "social-lite"
+    DisplayName = "Social Lite"
+    FolderName  = "SocialLite"
+    RegName     = "SocialLite"
 }
 
-# 5. Optionally remove saved login session / WebView2 cache
-$UserDataDir = Join-Path $env:LOCALAPPDATA "ZaloLite\UserData"
-$DeleteData = $RemoveUserData.IsPresent
-if (-not $Silent -and -not $RemoveUserData -and (Test-Path $UserDataDir)) {
-    $Ans = Read-Host "Ban co muon xoa luon du lieu dang nhap & cache Zalo tai $UserDataDir? [y/N]"
-    if ($Ans -match "^[Yy]") {
-        $DeleteData = $true
+switch ($App) {
+    "zalo"   { Uninstall-Edition $ZaloCfg }
+    "social" { Uninstall-Edition $SocialCfg }
+    "all"    {
+        Uninstall-Edition $ZaloCfg
+        Write-Host ""
+        Uninstall-Edition $SocialCfg
     }
 }
-
-if ($DeleteData -and (Test-Path $UserDataDir)) {
-    Remove-Item -Recurse -Force $UserDataDir
-    $BaseDir = Join-Path $env:LOCALAPPDATA "ZaloLite"
-    if ((Test-Path $BaseDir) -and -not (Get-ChildItem $BaseDir)) {
-        Remove-Item -Force $BaseDir
-    }
-    Write-Host "[+] Da xoa du lieu dang nhap & cache." -ForegroundColor Green
-}
-
-Write-Host ""
-Write-Host "Go cai dat Zalo Lite hoan tat!" -ForegroundColor Green
