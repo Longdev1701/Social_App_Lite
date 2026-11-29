@@ -3,9 +3,12 @@
 use std::collections::HashSet;
 use std::env;
 use std::ffi::OsStr;
+use std::fs;
 use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::OnceLock;
@@ -45,9 +48,10 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallWindowProcW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, MessageBoxW, PostMessageW,
     RegisterWindowMessageW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TrackPopupMenu,
-    GWLP_WNDPROC, HICON, HWND_BROADCAST, ICON_BIG, ICON_SMALL, IDI_APPLICATION, IDYES, MB_ICONERROR, MB_YESNO,
-    MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SW_HIDE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, TPM_RETURNCMD, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_NULL, WM_RBUTTONUP, WM_SETICON, WM_USER, WNDPROC,
+    GWLP_WNDPROC, HICON, HWND_BROADCAST, ICON_BIG, ICON_SMALL, IDI_APPLICATION, IDNO, IDYES, MB_ICONERROR,
+    MB_ICONQUESTION, MB_YESNO, MB_YESNOCANCEL, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
+    SW_HIDE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, WM_HOTKEY, WM_LBUTTONUP, WM_NULL,
+    WM_RBUTTONUP, WM_SETICON, WM_USER, WNDPROC,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -56,6 +60,7 @@ enum UserEvent {
     ShowWindow,
     ReloadPage,
     TrimRamNow,
+    CleanDiskStorage,
     ToggleStartup,
     ExitApp,
     PeriodicTrim,
@@ -64,12 +69,14 @@ enum UserEvent {
 const WM_TRAYICON: u32 = WM_USER + 101;
 const HOTKEY_ALT_Z: i32 = 9001;
 const TRAY_UID: u32 = 1001;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const IDM_TOGGLE: usize = 2001;
 const IDM_RAM_CLEAN: usize = 2002;
-const IDM_RELOAD: usize = 2003;
-const IDM_STARTUP: usize = 2004;
-const IDM_EXIT: usize = 2005;
+const IDM_DISK_CLEAN: usize = 2003;
+const IDM_RELOAD: usize = 2004;
+const IDM_STARTUP: usize = 2005;
+const IDM_EXIT: usize = 2006;
 
 static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -78,6 +85,7 @@ static WM_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static IS_WINDOW_VISIBLE: AtomicBool = AtomicBool::new(true);
 static LAST_UNREAD: AtomicU32 = AtomicU32::new(0);
 static EVENT_PROXY: OnceLock<EventLoopProxy<UserEvent>> = OnceLock::new();
+static USER_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 fn to_wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
@@ -101,6 +109,145 @@ unsafe fn load_app_icon() -> HICON {
     } else {
         LoadIconW(null_mut(), IDI_APPLICATION)
     }
+}
+
+fn open_in_default_browser(url: &str) {
+    let verb = to_wide("open");
+    let target = to_wide(url);
+    unsafe {
+        ShellExecuteW(null_mut(), verb.as_ptr(), target.as_ptr(), null(), null(), SW_SHOW);
+    }
+}
+
+fn is_zalo_or_internal_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    if lower.starts_with("about:") || lower.starts_with("blob:") || lower.starts_with("data:") {
+        return true;
+    }
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"));
+    let Some(after_scheme) = rest else {
+        return true;
+    };
+    let host_port = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    let host = host_port.split(':').next().unwrap_or("");
+    matches!(host, "zalo.me" | "zaloapp.com" | "zadn.vn" | "zdn.vn")
+        || host.ends_with(".zalo.me")
+        || host.ends_with(".zaloapp.com")
+        || host.ends_with(".zadn.vn")
+        || host.ends_with(".zdn.vn")
+}
+
+fn get_dir_size_bytes(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.is_file() {
+        return meta.len();
+    }
+    if !meta.is_dir() {
+        return 0;
+    }
+    let mut total = 0u64;
+    if let Ok(entries) = fs::read_dir(path) {
+        for entry in entries.flatten() {
+            total = total.saturating_add(get_dir_size_bytes(&entry.path()));
+        }
+    }
+    total
+}
+
+fn remove_path_best_effort(path: &Path) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.is_dir() {
+        if fs::remove_dir_all(path).is_err() {
+            if let Ok(entries) = fs::read_dir(path) {
+                for entry in entries.flatten() {
+                    remove_path_best_effort(&entry.path());
+                }
+            }
+            let _ = fs::remove_dir(path);
+        }
+    } else {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// Cleans WebView2 temporary caches & junk while preserving login session (`Network/Cookies`, `Local Storage`).
+/// When `deep_clean` is true, also clears `EBWebView/Default/IndexedDB` (Zalo Web re-syncs recent chats from server).
+fn cleanup_user_data(user_data_dir: &Path, deep_clean: bool) -> (u64, u64) {
+    let before = get_dir_size_bytes(user_data_dir);
+    let eb = user_data_dir.join("EBWebView");
+    let default_profile = eb.join("Default");
+
+    let safe_eb_targets = [
+        "BrowserMetrics",
+        "BrowserMetrics-spare.pma",
+        "Crashpad",
+        "CrashpadMetrics-active.pma",
+        "Snapshots",
+        "GrShaderCache",
+        "GraphiteDawnCache",
+        "ShaderCache",
+        "SmartScreen",
+    ];
+    for rel in safe_eb_targets {
+        remove_path_best_effort(&eb.join(rel));
+    }
+
+    let safe_default_targets = [
+        "Cache",
+        "Code Cache",
+        "GPUCache",
+        "DawnGraphiteCache",
+        "DawnWebGPUCache",
+        "GrShaderCache",
+        "blob_storage",
+        "File System",
+        "Service Worker\\CacheStorage",
+        "Service Worker\\ScriptCache",
+        "VideoDecodeStats",
+        "BudgetDatabase",
+        "DIPS-wal",
+        "settings_diagnostic.log.old",
+    ];
+    for rel in safe_default_targets {
+        remove_path_best_effort(&default_profile.join(rel));
+    }
+
+    // Remove IndexedDB entries for non-Zalo domains (or all IndexedDB when deep_clean is requested)
+    let idb_dir = default_profile.join("IndexedDB");
+    if deep_clean {
+        remove_path_best_effort(&idb_dir);
+    } else if let Ok(entries) = fs::read_dir(&idb_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let is_zalo_idb = name.contains("zalo.me") || name.contains("zaloapp.com");
+            if !is_zalo_idb {
+                remove_path_best_effort(&entry.path());
+            }
+        }
+    }
+
+    let after = get_dir_size_bytes(user_data_dir);
+    (before.saturating_sub(after), after)
+}
+
+/// Enables transparent NTFS compression on UserData so IndexedDB/LevelDB & caches occupy ~40-60% less disk space.
+fn enable_ntfs_compression_async(user_data_dir: PathBuf) {
+    std::thread::spawn(move || {
+        let dir_arg = format!("/s:{}", user_data_dir.display());
+        let _ = Command::new("compact.exe")
+            .args(["/c", &dir_arg, "/i", "/q"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    });
 }
 
 fn get_child_pids(root_pid: u32) -> Vec<u32> {
@@ -242,7 +389,7 @@ unsafe fn setup_tray_icon(hwnd: HWND) {
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = WM_TRAYICON;
     nid.hIcon = hicon;
-    copy_wide_fixed(&mut nid.szTip, "Zalo Lite (Rust Edition) - Alt + Z");
+    copy_wide_fixed(&mut nid.szTip, "Zalo Lite (Rust Edition) - Click hoặc Alt + Z");
 
     Shell_NotifyIconW(NIM_ADD, &nid);
 }
@@ -284,20 +431,30 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
     }
 
     let (self_mb, total_mb) = get_total_ram_mb();
+    let disk_mb = USER_DATA_DIR
+        .get()
+        .map(|p| get_dir_size_bytes(p) as f64 / (1024.0 * 1024.0))
+        .unwrap_or(0.0);
+
     let open_str = to_wide("Mở / Ẩn Zalo Lite (Alt + Z)");
     let ram_info_str = to_wide(&format!(
         "Giải phóng RAM ngay (App: {:.1} MB | Tổng: {:.1} MB)",
         self_mb, total_mb
     ));
+    let disk_info_str = to_wide(&format!(
+        "Dọn dung lượng ổ đĩa (Đang dùng: {:.1} MB)...",
+        disk_mb
+    ));
     let reload_str = to_wide("Tải lại trang (F5)");
     let startup_str = to_wide("Khởi động cùng Windows (Thay Zalo cũ)");
     let exit_str = to_wide("Thoát hoàn toàn");
-    let badge_str = to_wide("⚡ Zalo Lite - Native Rust Edition");
+    let badge_str = to_wide("⚡ Zalo Lite v1.1 - Native Rust Edition");
 
     AppendMenuW(hmenu, MF_STRING | MF_GRAYED, 0, badge_str.as_ptr());
     AppendMenuW(hmenu, MF_SEPARATOR, 0, null());
     AppendMenuW(hmenu, MF_STRING, IDM_TOGGLE, open_str.as_ptr());
     AppendMenuW(hmenu, MF_STRING, IDM_RAM_CLEAN, ram_info_str.as_ptr());
+    AppendMenuW(hmenu, MF_STRING, IDM_DISK_CLEAN, disk_info_str.as_ptr());
     AppendMenuW(hmenu, MF_STRING, IDM_RELOAD, reload_str.as_ptr());
 
     let startup_flags = if is_startup_enabled() {
@@ -332,6 +489,9 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
             }
             IDM_RAM_CLEAN => {
                 let _ = proxy.send_event(UserEvent::TrimRamNow);
+            }
+            IDM_DISK_CLEAN => {
+                let _ = proxy.send_event(UserEvent::CleanDiskStorage);
             }
             IDM_RELOAD => {
                 let _ = proxy.send_event(UserEvent::ReloadPage);
@@ -371,9 +531,9 @@ unsafe extern "system" fn subclass_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM,
 
     if msg == WM_TRAYICON {
         let event_code = (lparam as u32) & 0xFFFF;
-        if event_code == WM_LBUTTONDBLCLK {
+        if event_code == WM_LBUTTONUP {
             if let Some(proxy) = EVENT_PROXY.get() {
-                let _ = proxy.send_event(UserEvent::ShowWindow);
+                let _ = proxy.send_event(UserEvent::ToggleWindow);
             }
             return 0;
         } else if event_code == WM_RBUTTONUP {
@@ -412,15 +572,40 @@ fn show_webview2_missing_dialog(err: &dyn std::fmt::Display) {
     unsafe {
         let choice = MessageBoxW(null_mut(), body.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONERROR);
         if choice == IDYES {
-            let verb = to_wide("open");
-            let url = to_wide("https://go.microsoft.com/fwlink/p/?LinkId=2124703");
-            ShellExecuteW(null_mut(), verb.as_ptr(), url.as_ptr(), null(), null(), SW_SHOW);
+            open_in_default_browser("https://go.microsoft.com/fwlink/p/?LinkId=2124703");
         }
     }
 }
 
+fn acquire_single_instance_mutex(wake_msg: u32, wait_for_previous: bool) -> Option<HANDLE> {
+    let mutex_name = to_wide("Local\\ZaloLiteRustSingleInstanceMutex");
+    let max_attempts = if wait_for_previous { 30 } else { 1 };
+
+    for _ in 0..max_attempts {
+        unsafe {
+            let h = CreateMutexW(null(), FALSE, mutex_name.as_ptr());
+            if !h.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
+                CloseHandle(h);
+                if wait_for_previous {
+                    std::thread::sleep(Duration::from_millis(200));
+                    continue;
+                } else {
+                    PostMessageW(HWND_BROADCAST, wake_msg, 0, 0);
+                    return None;
+                }
+            }
+            return Some(h);
+        }
+    }
+    None
+}
+
 fn main() {
-    let start_minimized = env::args().any(|a| a.eq_ignore_ascii_case("--minimized"));
+    let args: Vec<String> = env::args().collect();
+    let start_minimized = args.iter().any(|a| a.eq_ignore_ascii_case("--minimized"));
+    let clean_safe_mode = args.iter().any(|a| a.eq_ignore_ascii_case("--clean-safe"));
+    let clean_deep_mode = args.iter().any(|a| a.eq_ignore_ascii_case("--clean-deep"));
+    let is_restart_clean = clean_safe_mode || clean_deep_mode;
 
     let wake_msg = unsafe { RegisterWindowMessageW(to_wide("WM_SHOW_ZALOLITE_INSTANCE").as_ptr()) };
     WM_WAKE_INSTANCE.store(wake_msg, Ordering::Relaxed);
@@ -429,16 +614,26 @@ fn main() {
     WM_TASKBAR_CREATED.store(taskbar_msg, Ordering::Relaxed);
 
     // Ensure only a single instance runs per user session; wake existing window if already running
-    let mutex_name = to_wide("Local\\ZaloLiteRustSingleInstanceMutex");
-    let instance_mutex = unsafe {
-        let h = CreateMutexW(null(), FALSE, mutex_name.as_ptr());
-        if !h.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
-            PostMessageW(HWND_BROADCAST, wake_msg, 0, 0);
-            CloseHandle(h);
-            return;
-        }
-        h
+    let Some(instance_mutex) = acquire_single_instance_mutex(wake_msg, is_restart_clean) else {
+        return;
     };
+
+    let mut user_data_dir = env::var("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| env::temp_dir());
+    user_data_dir.push("ZaloLite");
+    user_data_dir.push("UserData");
+    let _ = fs::create_dir_all(&user_data_dir);
+    let _ = USER_DATA_DIR.set(user_data_dir.clone());
+
+    if is_restart_clean {
+        // Give exiting WebView2 subprocesses a brief moment to release all file locks
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    // Automatically clean safe temp/cache junk on every startup (or deep clean IndexedDB if requested)
+    let (freed_bytes, remaining_bytes) = cleanup_user_data(&user_data_dir, clean_deep_mode);
+    enable_ntfs_compression_async(user_data_dir.clone());
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -464,24 +659,21 @@ fn main() {
         }
     }
 
-    let mut user_data_dir = env::var("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| env::temp_dir());
-    user_data_dir.push("ZaloLite");
-    user_data_dir.push("UserData");
-    let _ = std::fs::create_dir_all(&user_data_dir);
-
     let mut web_context = WebContext::new(Some(user_data_dir));
 
     let browser_args = [
         "--renderer-process-limit=2",
-        "--disk-cache-size=31457280",
-        "--media-cache-size=20971520",
+        "--disk-cache-size=5242880",
+        "--media-cache-size=5242880",
+        "--aggressive-cache-discard",
         "--disable-gpu-shader-disk-cache",
+        "--disable-gpu-program-cache",
+        "--disable-crash-reporter",
         "--disable-background-networking",
         "--disable-component-update",
         "--disable-domain-reliability",
         "--disable-sync",
+        "--no-pings",
         "--disable-features=Translate,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion",
         "--enable-features=msWebView2BrowserHitTransparent",
     ]
@@ -505,6 +697,14 @@ fn main() {
         .with_user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         .with_additional_browser_args(&browser_args)
         .with_initialization_script(init_script)
+        .with_new_window_req_handler(|url: String| {
+            if is_zalo_or_internal_url(&url) {
+                true
+            } else {
+                open_in_default_browser(&url);
+                false
+            }
+        })
         .with_document_title_changed_handler(move |title: String| {
             let unread = parse_unread_count(&title);
             let prev = LAST_UNREAD.swap(unread, Ordering::Relaxed);
@@ -513,7 +713,7 @@ fn main() {
                 if unread > 0 {
                     update_tray_tooltip(
                         h,
-                        &format!("Zalo Lite (Rust) - {} tin nhắn mới (Alt + Z)", unread),
+                        &format!("Zalo Lite (Rust) - {} tin nhắn mới (Click / Alt + Z)", unread),
                     );
                     if unread > prev && !IS_WINDOW_VISIBLE.load(Ordering::Relaxed) {
                         show_tray_balloon(
@@ -523,7 +723,7 @@ fn main() {
                         );
                     }
                 } else {
-                    update_tray_tooltip(h, "Zalo Lite (Rust Edition) - Alt + Z");
+                    update_tray_tooltip(h, "Zalo Lite (Rust Edition) - Click hoặc Alt + Z");
                 }
             }
         })
@@ -546,6 +746,18 @@ fn main() {
         ORIG_WNDPROC.store(prev, Ordering::Relaxed);
         let _ = RegisterHotKey(hwnd, HOTKEY_ALT_Z, MOD_ALT, 'Z' as u32);
         setup_tray_icon(hwnd);
+        if is_restart_clean {
+            let freed_mb = (freed_bytes as f64) / (1024.0 * 1024.0);
+            let remain_mb = (remaining_bytes as f64) / (1024.0 * 1024.0);
+            show_tray_balloon(
+                hwnd,
+                "Zalo Lite - Đã dọn dung lượng",
+                &format!(
+                    "Đã giải phóng {:.1} MB! Dữ liệu còn lại: {:.1} MB (đã bật nén NTFS).",
+                    freed_mb, remain_mb
+                ),
+            );
+        }
     }
 
     // Background thread for automatic initial & periodic RAM trimming
@@ -627,6 +839,40 @@ fn main() {
                             "Zalo Lite (Rust) - Đã dọn RAM",
                             &format!("RAM tiến trình Rust: {:.1} MB | Tổng cộng: {:.1} MB", self_mb, total_mb),
                         );
+                    }
+                }
+                UserEvent::CleanDiskStorage => {
+                    let disk_mb = USER_DATA_DIR
+                        .get()
+                        .map(|p| get_dir_size_bytes(p) as f64 / (1024.0 * 1024.0))
+                        .unwrap_or(0.0);
+                    let title = to_wide("Zalo Lite - Tối ưu dung lượng ổ đĩa");
+                    let body = to_wide(&format!(
+                        "Thư mục dữ liệu hiện đang chiếm {:.1} MB.\n\n• Chọn YES (Dọn tối đa): Xóa toàn bộ cache tạm + cache tin nhắn/ảnh cục bộ (IndexedDB) → giảm xuống ~5–15 MB (vẫn giữ đăng nhập, Zalo tự tải lại tin gần đây).\n• Chọn NO (Dọn an toàn): Chỉ xóa cache tạm & rác trình duyệt, giữ nguyên lịch sử cục bộ.\n• Chọn CANCEL: Hủy.\n\nZalo Lite sẽ khởi động lại nhanh trong 1 giây để giải phóng triệt để.",
+                        disk_mb
+                    ));
+                    let choice = unsafe {
+                        MessageBoxW(hwnd, body.as_ptr(), title.as_ptr(), MB_YESNOCANCEL | MB_ICONQUESTION)
+                    };
+                    let flag = if choice == IDYES {
+                        Some("--clean-deep")
+                    } else if choice == IDNO {
+                        Some("--clean-safe")
+                    } else {
+                        None
+                    };
+                    if let Some(arg) = flag {
+                        if let Ok(exe) = env::current_exe() {
+                            let _ = Command::new(exe).arg(arg).spawn();
+                            unsafe {
+                                let _ = UnregisterHotKey(hwnd, HOTKEY_ALT_Z);
+                                remove_tray_icon(hwnd);
+                                if !instance_mutex.is_null() {
+                                    CloseHandle(instance_mutex);
+                                }
+                            }
+                            *control_flow = ControlFlow::Exit;
+                        }
                     }
                 }
                 UserEvent::ToggleStartup => {

@@ -49,12 +49,11 @@ jobs:
             - **Cài đặt đầy đủ (có Shortcut Desktop, Start Menu & Tự khởi động):** Tải `ZaloLite-Windows-x64-Portable.zip`, giải nén rồi chạy `install.bat`.
 
             ### ✨ Tính năng chính
-            - Siêu nhẹ RAM nhờ lõi **Native Rust + Microsoft Edge WebView2** (chỉ tốn vài MB cho tiến trình chính).
+            - **Siêu nhẹ RAM & ổ đĩa** nhờ lõi Native Rust + Microsoft Edge WebView2 (~600 KB file chạy).
+            - **Tối ưu dung lượng ổ đĩa tối đa**: tự dọn cache tạm khi khởi động (giữ đăng nhập), nút **Dọn dung lượng ổ đĩa** 2 chế độ (An toàn / Dọn tối đa), tự bật nén NTFS, chặn link ngoài mở trong WebView2, siết cache xuống 5 MB.
             - Tự động dọn RAM định kỳ & khi ẩn xuống khay hệ thống (`System Tray`).
-            - Phím tắt toàn cục `Alt + Z` để bật/ẩn nhanh cửa sổ Zalo.
-            - Tự chặn chạy trùng nhiều cửa sổ (Single Instance).
-            - Thông báo tin nhắn mới ở góc màn hình khi đang ẩn.
-            - Tự ẩn banner mời tải Zalo PC.
+            - Click trái 1 lần vào icon khay hệ thống hoặc phím tắt `Alt + Z` để mở/ẩn nhanh.
+            - Tự chặn chạy trùng nhiều cửa sổ (Single Instance), thông báo tin nhắn mới, ẩn banner tải Zalo PC.
 
             ### 💻 Yêu cầu hệ thống
             - Windows 10 / Windows 11 (64-bit) với **Microsoft Edge WebView2 Runtime** (có sẵn trên Windows 11 & Windows 10 mới).
