@@ -1,3 +1,4 @@
+use lite_core::adblock::{FACEBOOK_ADBLOCK_SCRIPT, YOUTUBE_ADBLOCK_SCRIPT, ZALO_ADBLOCK_SCRIPT};
 use lite_core::{extract_url_host, host_matches_any};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -158,33 +159,15 @@ impl AppId {
     /// Scoped initialization scripts per app:
     /// - Adds Ctrl+1/2/3/4 tab-switching hotkeys via IPC
     /// - Provides `window.__slPauseAllMedia()` for clean media pausing
-    /// - Strictly scopes any CSS tweaks by hostname to prevent leakage across apps
+    /// - Applies platform-specific AdBlock scripts strictly scoped by hostname
     pub const fn init_scripts(self) -> &'static [&'static str] {
         match self {
-            Self::Zalo => &[SHARED_CONTENT_SCRIPT, ZALO_EXTRA_SCRIPT],
-            Self::YouTube | Self::Messenger | Self::Facebook => &[SHARED_CONTENT_SCRIPT],
+            Self::Zalo => &[SHARED_CONTENT_SCRIPT, ZALO_ADBLOCK_SCRIPT],
+            Self::YouTube => &[SHARED_CONTENT_SCRIPT, YOUTUBE_ADBLOCK_SCRIPT],
+            Self::Messenger | Self::Facebook => &[SHARED_CONTENT_SCRIPT, FACEBOOK_ADBLOCK_SCRIPT],
         }
     }
 }
-
-const ZALO_EXTRA_SCRIPT: &str = r#"
-(function() {
-    if (!location.hostname.endsWith('zalo.me')) return;
-    const inject = () => {
-        if (document.getElementById('__sl-zalo-css')) return;
-        const style = document.createElement('style');
-        style.id = '__sl-zalo-css';
-        style.textContent = `
-            .banner-download-pc, .za-banner-download, [class*='download-pc'], [class*='BannerDownload'] {
-                display: none !important;
-            }
-        `;
-        (document.head || document.documentElement).appendChild(style);
-    };
-    if (document.head) inject();
-    else document.addEventListener('DOMContentLoaded', inject);
-})();
-"#;
 
 /// Allowed `IndexedDB` domain substrings preserved during startup & Safe Clean.
 /// Crucially preserves `facebook.com` / `messenger.com` so Messenger E2EE keys/PIN cache remain intact.

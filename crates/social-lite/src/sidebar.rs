@@ -154,6 +154,11 @@ pub const SIDEBAR_HTML: &str = r##"<!DOCTYPE html>
     color: #f87171;
     background: rgba(239, 68, 68, 0.14);
   }
+  .util-btn.shield-on {
+    color: #4ade80;
+    background: rgba(34, 197, 94, 0.14);
+    border-color: rgba(34, 197, 94, 0.35);
+  }
   .util-btn svg { width: 16px; height: 16px; }
   .ram-pill {
     width: 46px;
@@ -242,6 +247,12 @@ pub const SIDEBAR_HTML: &str = r##"<!DOCTYPE html>
         <line x1="17" y1="9" x2="23" y2="15"/>
       </svg>
     </button>
+    <button class="util-btn shield-on" id="btn-adblock" title="Chặn quảng cáo: ĐANG BẬT • Bấm để bật/tắt">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+        <polyline points="9 12 11 14 15 10"/>
+      </svg>
+    </button>
     <button class="util-btn" id="btn-sleep" title="Cho các tab đang ẩn đi ngủ & giải phóng RAM ngay">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
         <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
@@ -275,6 +286,7 @@ pub const SIDEBAR_HTML: &str = r##"<!DOCTYPE html>
 
   document.getElementById('btn-reload').addEventListener('click', () => send('reload'));
   document.getElementById('btn-mute').addEventListener('click', () => send('mute'));
+  document.getElementById('btn-adblock').addEventListener('click', () => send('adblock'));
   document.getElementById('btn-sleep').addEventListener('click', () => send('sleep_others'));
   document.getElementById('btn-disk').addEventListener('click', () => send('disk_clean'));
   document.getElementById('btn-ram').addEventListener('click', () => send('trim_ram'));
@@ -330,6 +342,15 @@ pub const SIDEBAR_HTML: &str = r##"<!DOCTYPE html>
       muteBtn.classList.toggle('warn', !!state.activeMuted);
       volOn.style.display = state.activeMuted ? 'none' : 'block';
       volOff.style.display = state.activeMuted ? 'block' : 'none';
+    }
+
+    const shieldBtn = document.getElementById('btn-adblock');
+    if (shieldBtn && typeof state.adblock === 'boolean') {
+      shieldBtn.classList.toggle('shield-on', state.adblock);
+      const count = state.blocked || 0;
+      shieldBtn.title = state.adblock
+        ? 'Chặn quảng cáo: ĐANG BẬT (Đã chặn ' + count + ' quảng cáo/tracker) • Bấm để tắt'
+        : 'Chặn quảng cáo: ĐANG TẮT • Bấm để bật lại';
     }
 
     const ramBtn = document.getElementById('btn-ram');

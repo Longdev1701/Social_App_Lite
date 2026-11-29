@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+use lite_core::adblock;
 use lite_core::updater::{self, ReleaseInfo, UpdateConfig};
 use lite_core::{
     acquire_single_instance_mutex, cleanup_user_data, ensure_ntfs_compression_async,
@@ -42,6 +43,7 @@ enum UserEvent {
     ToggleWindow,
     ShowWindow,
     ReloadPage,
+    ToggleAdBlock,
     TrimRamNow,
     CleanDiskStorage,
     CheckForUpdates,
@@ -74,6 +76,7 @@ const HOTKEY_ALT_Z: i32 = 9001;
 const TRAY_UID: u32 = 1001;
 
 const IDM_TOGGLE: usize = 2001;
+const IDM_ADBLOCK: usize = 2008;
 const IDM_RAM_CLEAN: usize = 2002;
 const IDM_DISK_CLEAN: usize = 2003;
 const IDM_RELOAD: usize = 2004;
@@ -117,6 +120,10 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
         .unwrap_or(0.0);
 
     let open_str = to_wide("Mở / Ẩn Zalo Lite (Alt + Z)");
+    let adblock_str = to_wide(&format!(
+        "Chặn quảng cáo & tracker (Đã chặn: {})",
+        adblock::blocked_count()
+    ));
     let ram_info_str = to_wide(&format!(
         "Giải phóng RAM ngay (App: {:.1} MB | Tổng: {:.1} MB)",
         self_mb, total_mb
@@ -145,6 +152,12 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
     AppendMenuW(hmenu, MF_STRING | MF_GRAYED, 0, badge_str.as_ptr());
     AppendMenuW(hmenu, MF_SEPARATOR, 0, null());
     AppendMenuW(hmenu, MF_STRING, IDM_TOGGLE, open_str.as_ptr());
+    let adblock_flags = if adblock::is_adblock_enabled() {
+        MF_STRING | MF_CHECKED
+    } else {
+        MF_STRING | MF_UNCHECKED
+    };
+    AppendMenuW(hmenu, adblock_flags, IDM_ADBLOCK, adblock_str.as_ptr());
     AppendMenuW(hmenu, MF_STRING, IDM_RAM_CLEAN, ram_info_str.as_ptr());
     AppendMenuW(hmenu, MF_STRING, IDM_DISK_CLEAN, disk_info_str.as_ptr());
     AppendMenuW(hmenu, MF_STRING, IDM_RELOAD, reload_str.as_ptr());
@@ -179,6 +192,9 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
         match cmd as usize {
             IDM_TOGGLE => {
                 let _ = proxy.send_event(UserEvent::ToggleWindow);
+            }
+            IDM_ADBLOCK => {
+                let _ = proxy.send_event(UserEvent::ToggleAdBlock);
             }
             IDM_RAM_CLEAN => {
                 let _ = proxy.send_event(UserEvent::TrimRamNow);
@@ -350,24 +366,10 @@ fn main() {
     ]
     .join(" ");
 
-    let init_script = r#"
-        (function() {
-            if (!location.hostname.endsWith('zalo.me')) return;
-            const style = document.createElement('style');
-            style.textContent = `
-                .banner-download-pc, .za-banner-download, [class*='download-pc'], [class*='BannerDownload'] {
-                    display: none !important;
-                }
-            `;
-            if (document.head) document.head.appendChild(style);
-            else document.addEventListener('DOMContentLoaded', () => document.head.appendChild(style));
-        })();
-    "#;
-
     let webview = match WebViewBuilder::with_web_context(&mut web_context)
         .with_url("https://chat.zalo.me/")
         .with_additional_browser_args(&browser_args)
-        .with_initialization_script(init_script)
+        .with_initialization_script(adblock::ZALO_ADBLOCK_SCRIPT)
         .with_clipboard(true)
         .with_new_window_req_handler(|url: String| {
             if is_zalo_or_internal_url(&url) {
@@ -407,7 +409,12 @@ fn main() {
         })
         .build(&window)
     {
-        Ok(wv) => wv,
+        Ok(wv) => {
+            if let Ok(core) = unsafe { wv.controller().CoreWebView2() } {
+                adblock::attach_network_adblock(&core);
+            }
+            wv
+        }
         Err(err) => {
             show_webview2_missing_dialog(APP_NAME, &err);
             unsafe {
@@ -542,6 +549,25 @@ fn main() {
                 }
                 UserEvent::ReloadPage => {
                     let _ = webview.evaluate_script("window.location.reload();");
+                }
+                UserEvent::ToggleAdBlock => {
+                    let enabled = adblock::toggle_adblock();
+                    let _ = webview.evaluate_script(&format!(
+                        "window.__slSetAdBlock && window.__slSetAdBlock({});",
+                        enabled
+                    ));
+                    unsafe {
+                        show_tray_balloon(
+                            hwnd,
+                            TRAY_UID,
+                            "Zalo Lite - Chặn quảng cáo",
+                            if enabled {
+                                "Đã BẬT chặn quảng cáo & tracker."
+                            } else {
+                                "Đã TẮT tạm thời chặn quảng cáo."
+                            },
+                        );
+                    }
                 }
                 UserEvent::TrimRamNow => {
                     trim_all_processes_memory();

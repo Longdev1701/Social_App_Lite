@@ -20,6 +20,11 @@ Từ bản **`v2.0.0`**, dự án cung cấp **2 file `.exe` độc lập** trê
 
 ### 1. Social Lite (`social-lite.exe`) — All-in-One 4-in-1 tiết kiệm RAM thông minh
 - **4 nền tảng trong 1 cửa sổ duy nhất:** Thanh Sidebar dọc mỏng gọn (58px) với biểu tượng Zalo, YouTube, Messenger, Facebook, hiển thị chấm đỏ số tin nhắn chưa đọc tách biệt từng app và đèn trạng thái (đang mở / đang ngủ / đang phát âm thanh).
+- **Chặn quảng cáo & tracker gốc tích hợp sẵn (Native AdBlock Engine):**
+  - Chặn ngay từ tầng mạng WebView2 COM (`WebResourceRequested` lọc mục tiêu không gây trễ ảnh/video) các tên miền quảng cáo & telemetry (`doubleclick`, `googlesyndication`, `youtube/pagead`, `facebook/tr`, `facebook/ajax/bz`, `adtima`, `admicro`, `criteo`, `taboola`...).
+  - **YouTube:** Gỡ sạch `adPlacements`/`playerAds`/`adSlots` từ payload JSON, ẩn toàn bộ banner/feed/sidebar ads, tự bỏ qua quảng cáo dự phòng và tắt thông báo chống chặn quảng cáo.
+  - **Facebook & Messenger:** Tự động phát hiện và ẩn bài viết **Được tài trợ / Sponsored** + quảng cáo cột phải, đồng thời **ngắt ngay `<video>` decoder của bài quảng cáo** để giảm mạnh RAM & CPU khi cuộn newsfeed.
+  - **Zalo:** Chặn mạng quảng cáo/log (`ads.zalo.me`, `adtima.vn`, `admicro.vn`) & ẩn banner tải app. Có nút **Khiên (`🛡️`)** ngay trên Sidebar và menu khay hệ thống để bật/tắt 1 click và xem số quảng cáo đã chặn.
 - **Tải lười (Lazy Loading):** Lúc mới mở chỉ nạp **Zalo**; YouTube, Messenger và Facebook giữ ở mức **0 MB RAM** cho tới khi bạn bấm tới (hoặc bấm `Ctrl + 2/3/4`).
 - **Tự ngủ thông minh (`ICoreWebView2_3::TrySuspend`) & bảo vệ nhạc nền YouTube:**
   - **Facebook:** Tự tạm dừng video/Reels ngay khi chuyển tab hoặc ẩn cửa sổ; tự ngủ sau 3 phút không dùng để giảm mạnh RAM.

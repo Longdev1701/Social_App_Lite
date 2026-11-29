@@ -29,6 +29,9 @@ pub fn attach_com_handlers(webview: &WebView, app: AppId, proxy: EventLoopProxy<
         return;
     };
 
+    // 0. Native network-level Ad & Tracker blocker (zero IPC overhead on normal media/chat traffic)
+    lite_core::adblock::attach_network_adblock(&core);
+
     // 1. Fullscreen handler (hides sidebar + enters native borderless fullscreen on YouTube/FB video)
     let fs_proxy = proxy.clone();
     let mut fs_token = EventRegistrationToken::default();

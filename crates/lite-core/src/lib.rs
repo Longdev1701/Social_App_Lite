@@ -1,3 +1,4 @@
+pub mod adblock;
 pub mod updater;
 
 use std::collections::HashSet;

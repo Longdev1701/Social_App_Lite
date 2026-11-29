@@ -58,6 +58,7 @@ jobs:
 
             ### ✨ Điểm nổi bật ở bản v2.0.0
             - **Thêm `social-lite.exe` All-in-One (~800 KB):** Tích hợp Zalo, YouTube, Messenger (`facebook.com/messages`, dùng chung phiên đăng nhập Facebook) và Facebook trên thanh Sidebar dọc gọn gàng (`Ctrl + 1/2/3/4`, mở/ẩn `Alt + X`).
+            - **Chặn quảng cáo & tracker gốc (Native AdBlock) cho cả 4 app:** Chặn quảng cáo tầng mạng WebView2 không gây trễ ảnh/video, lọc sạch quảng cáo YouTube (`adPlacements`/`playerAds` + tự bỏ qua), ẩn bài **Được tài trợ / Sponsored** & ngắt video quảng cáo trên Facebook/Messenger để giảm mạnh RAM/CPU, kèm nút Khiên bật/tắt 1 click.
             - **Tiết kiệm RAM thông minh trên 4 app:** Tải lười (mới mở chỉ nạp Zalo, 3 app kia 0 MB cho đến khi bấm), tự ngủ tab Facebook sau 3 phút (`TrySuspend`), bảo vệ nhạc nền YouTube không bị ngắt khi ẩn cửa sổ, chuột phải tab để đóng về 0 MB ngay.
             - **Tối ưu tốc độ load ảnh Zalo vượt trội:** Tăng bộ đệm cache hợp lý, giữ cache ảnh/avatar/sticker qua các lần mở và chỉ xả Working Set khi cửa sổ ẩn xuống khay hệ thống — hết giật/load ảnh chậm.
             - **An toàn 100% khi chạy song song cả 2 bản:** Tách biệt hoàn toàn `UserData`, Mutex, Registry tự khởi động, phím tắt (`Alt + Z` vs `Alt + X`) và tự động cập nhật đúng file `.exe` của từng bản.

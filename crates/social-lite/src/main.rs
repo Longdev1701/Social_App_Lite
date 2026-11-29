@@ -15,6 +15,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use apps::{AppId, ALLOWED_ALL_IDB_DOMAINS};
+use lite_core::adblock;
 use lite_core::updater::{self, ReleaseInfo, UpdateConfig};
 use lite_core::{
     acquire_single_instance_mutex, cleanup_user_data, ensure_ntfs_compression_async,
@@ -56,6 +57,7 @@ pub enum UserEvent {
     ReloadActiveTab,
     ToggleActiveMute,
     ToggleGlobalMute,
+    ToggleAdBlock,
     ToggleYouTubeBgAudio,
     SleepInactiveTabs,
     TrimRamNow,
@@ -97,6 +99,7 @@ const IDM_TAB_MSG: usize = 3004;
 const IDM_TAB_FB: usize = 3005;
 const IDM_YT_BG_AUDIO: usize = 3006;
 const IDM_GLOBAL_MUTE: usize = 3007;
+const IDM_ADBLOCK: usize = 3015;
 const IDM_SLEEP_OTHERS: usize = 3008;
 const IDM_RAM_CLEAN: usize = 3009;
 const IDM_DISK_CLEAN: usize = 3010;
@@ -234,7 +237,7 @@ impl HubState {
             .is_some_and(webview_com::is_muted);
 
         let js = format!(
-            "window.__updateSidebar && window.__updateSidebar({{\"active\":{},\"loaded\":[{},{},{},{}],\"sleeping\":[{},{},{},{}],\"audio\":[{},{},{},{}],\"unread\":[{},{},{},{}],\"activeMuted\":{},\"ramMb\":{:.1}}});",
+            "window.__updateSidebar && window.__updateSidebar({{\"active\":{},\"loaded\":[{},{},{},{}],\"sleeping\":[{},{},{},{}],\"audio\":[{},{},{},{}],\"unread\":[{},{},{},{}],\"activeMuted\":{},\"adblock\":{},\"blocked\":{},\"ramMb\":{:.1}}});",
             self.active.index(),
             self.tabs[0].webview.is_some(),
             self.tabs[1].webview.is_some(),
@@ -253,6 +256,8 @@ impl HubState {
             self.tabs[2].unread,
             self.tabs[3].unread,
             active_muted,
+            adblock::is_adblock_enabled(),
+            adblock::blocked_count(),
             self.last_ram_mb,
         );
         let _ = sidebar_wv.evaluate_script(&js);
@@ -367,6 +372,9 @@ fn handle_ipc_message(body: &str, proxy: &EventLoopProxy<UserEvent>) {
             "mute" => {
                 let _ = proxy.send_event(UserEvent::ToggleActiveMute);
             }
+            "adblock" => {
+                let _ = proxy.send_event(UserEvent::ToggleAdBlock);
+            }
             "sleep_others" => {
                 let _ = proxy.send_event(UserEvent::SleepInactiveTabs);
             }
@@ -404,6 +412,10 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
     let tab_fb_str = to_wide("Mở Facebook (Ctrl + 4)");
     let yt_bg_str = to_wide("Cho phép YouTube phát nhạc nền khi ẩn");
     let global_mute_str = to_wide("Tắt tiếng toàn bộ ứng dụng");
+    let adblock_str = to_wide(&format!(
+        "Chặn quảng cáo & tracker (Đã chặn: {})",
+        adblock::blocked_count()
+    ));
     let sleep_str = to_wide("Ngủ các tab đang ẩn ngay (Giảm RAM)");
     let ram_info_str = to_wide(&format!(
         "Giải phóng RAM ngay (App: {:.1} MB | Tổng: {:.1} MB)",
@@ -449,6 +461,13 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
         MF_STRING | MF_UNCHECKED
     };
     AppendMenuW(hmenu, mute_flags, IDM_GLOBAL_MUTE, global_mute_str.as_ptr());
+
+    let adblock_flags = if adblock::is_adblock_enabled() {
+        MF_STRING | MF_CHECKED
+    } else {
+        MF_STRING | MF_UNCHECKED
+    };
+    AppendMenuW(hmenu, adblock_flags, IDM_ADBLOCK, adblock_str.as_ptr());
     AppendMenuW(hmenu, MF_STRING, IDM_SLEEP_OTHERS, sleep_str.as_ptr());
     AppendMenuW(hmenu, MF_STRING, IDM_RAM_CLEAN, ram_info_str.as_ptr());
     AppendMenuW(hmenu, MF_STRING, IDM_DISK_CLEAN, disk_info_str.as_ptr());
@@ -506,6 +525,9 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
             }
             IDM_GLOBAL_MUTE => {
                 let _ = proxy.send_event(UserEvent::ToggleGlobalMute);
+            }
+            IDM_ADBLOCK => {
+                let _ = proxy.send_event(UserEvent::ToggleAdBlock);
             }
             IDM_SLEEP_OTHERS => {
                 let _ = proxy.send_event(UserEvent::SleepInactiveTabs);
@@ -1038,6 +1060,31 @@ fn main() {
                                 "Đã tắt tiếng toàn bộ các tab."
                             } else {
                                 "Đã bật lại âm thanh."
+                            },
+                        );
+                    }
+                }
+                UserEvent::ToggleAdBlock => {
+                    let enabled = adblock::toggle_adblock();
+                    let js = format!(
+                        "window.__slSetAdBlock && window.__slSetAdBlock({});",
+                        enabled
+                    );
+                    for tab in &state.tabs {
+                        if let Some(ref wv) = tab.webview {
+                            let _ = wv.evaluate_script(&js);
+                        }
+                    }
+                    state.sync_sidebar(&sidebar_wv);
+                    unsafe {
+                        show_tray_balloon(
+                            hwnd,
+                            TRAY_UID,
+                            "Social Lite - Chặn quảng cáo",
+                            if enabled {
+                                "Đã BẬT chặn quảng cáo cho Zalo, YouTube, Messenger & Facebook."
+                            } else {
+                                "Đã TẮT tạm thời chặn quảng cáo (tải lại tab nếu cần)."
                             },
                         );
                     }

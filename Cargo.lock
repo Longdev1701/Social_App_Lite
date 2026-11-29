@@ -1095,6 +1095,8 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 name = "lite-core"
 version = "2.0.0"
 dependencies = [
+ "webview2-com",
+ "windows",
  "windows-sys 0.59.0",
 ]
 
