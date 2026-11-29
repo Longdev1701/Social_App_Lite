@@ -1,3 +1,4 @@
+use lite_core::adblock;
 use lite_core::{extract_url_host, host_matches_any};
 use tao::event_loop::EventLoopProxy;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -20,19 +21,28 @@ use crate::apps::{AppId, TRUSTED_PERMISSION_DOMAINS};
 use crate::UserEvent;
 
 /// Attaches native WebView2 COM event handlers for:
-/// 1. Fullscreen transitions (YouTube / Facebook video fullscreen)
-/// 2. Trusted permissions (Microphone, Camera, Notifications, Clipboard, Autoplay)
-/// 3. Live audio playback state (`IsDocumentPlayingAudioChanged`)
-pub fn attach_com_handlers(webview: &WebView, app: AppId, proxy: EventLoopProxy<UserEvent>) {
+/// 1. Native Chromium network-level Ad & Tracker blocker (`WebResourceRequested`)
+/// 2. Fullscreen transitions (YouTube / Facebook video fullscreen)
+/// 3. Trusted permissions (Microphone, Camera, Notifications, Clipboard, Autoplay)
+/// 4. Live audio playback state (`IsDocumentPlayingAudioChanged`)
+///
+/// Every asynchronous callback tags its event with `generation` so stale callbacks
+/// arriving after a tab is unloaded/recreated are safely ignored.
+pub fn attach_com_handlers(
+    webview: &WebView,
+    app: AppId,
+    generation: u64,
+    proxy: EventLoopProxy<UserEvent>,
+) {
     let controller = webview.controller();
     let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
         return;
     };
 
-    // 0. Native network-level Ad & Tracker blocker (zero IPC overhead on normal media/chat traffic)
-    lite_core::adblock::attach_network_adblock(&core);
+    // 1. Native network-level AdBlock (blocks googlesyndication, doubleclick, adtima, trackers)
+    adblock::attach_network_adblock(&core);
 
-    // 1. Fullscreen handler (hides sidebar + enters native borderless fullscreen on YouTube/FB video)
+    // 2. Fullscreen handler (hides native sidebar + enters borderless fullscreen on video)
     let fs_proxy = proxy.clone();
     let mut fs_token = EventRegistrationToken::default();
     let _ = unsafe {
@@ -41,8 +51,11 @@ pub fn attach_com_handlers(webview: &WebView, app: AppId, proxy: EventLoopProxy<
                 if let Some(wv) = sender {
                     let mut is_fs = BOOL(0);
                     if wv.ContainsFullScreenElement(&mut is_fs).is_ok() {
-                        let _ = fs_proxy
-                            .send_event(UserEvent::FullscreenChanged(app, is_fs.as_bool()));
+                        let _ = fs_proxy.send_event(UserEvent::FullscreenChanged(
+                            app,
+                            generation,
+                            is_fs.as_bool(),
+                        ));
                     }
                 }
                 Ok(())
@@ -51,7 +64,7 @@ pub fn attach_com_handlers(webview: &WebView, app: AppId, proxy: EventLoopProxy<
         )
     };
 
-    // 2. Trusted permission handler (Microphone/Camera for Zalo & Messenger calls, Notifications, Clipboard)
+    // 3. Trusted permission handler (Microphone/Camera for Zalo & Messenger calls, Notifications, Clipboard)
     let mut perm_token = EventRegistrationToken::default();
     let _ = unsafe {
         core.add_PermissionRequested(
@@ -83,7 +96,7 @@ pub fn attach_com_handlers(webview: &WebView, app: AppId, proxy: EventLoopProxy<
         )
     };
 
-    // 3. Native Chromium audio state change handler (protects YouTube background music from suspension)
+    // 4. Native Chromium audio state change handler (protects YouTube background music from suspension/unload)
     if let Ok(wv8) = core.cast::<ICoreWebView2_8>() {
         let audio_proxy = proxy;
         let mut audio_token = EventRegistrationToken::default();
@@ -96,6 +109,7 @@ pub fn attach_com_handlers(webview: &WebView, app: AppId, proxy: EventLoopProxy<
                             if inner8.IsDocumentPlayingAudio(&mut playing).is_ok() {
                                 let _ = audio_proxy.send_event(UserEvent::AudioStateChanged(
                                     app,
+                                    generation,
                                     playing.as_bool(),
                                 ));
                             }
@@ -107,6 +121,27 @@ pub fn attach_com_handlers(webview: &WebView, app: AppId, proxy: EventLoopProxy<
             )
         };
     }
+}
+
+/// Reads the current URL synchronously from the WebView2 Browser Process via COM `Source()`.
+/// Works reliably even when the tab's renderer is already suspended via `TrySuspend()`.
+pub fn current_url(webview: &WebView) -> Option<String> {
+    let controller = webview.controller();
+    let core = unsafe { controller.CoreWebView2() }.ok()?;
+    let mut uri_ptr = PWSTR::null();
+    if unsafe { core.Source(&mut uri_ptr) }.is_ok() && !uri_ptr.is_null() {
+        let uri = take_pwstr(uri_ptr);
+        if !uri.is_empty() {
+            return Some(uri);
+        }
+    }
+    None
+}
+
+/// Synchronizes live JS cosmetic adblock state without forcing a page reload.
+pub fn sync_adblock_js(webview: &WebView, enabled: bool) {
+    let js = format!("window.__slSetAdBlock && window.__slSetAdBlock({});", enabled);
+    let _ = webview.evaluate_script(&js);
 }
 
 pub fn is_playing_audio(webview: &WebView) -> bool {
@@ -156,7 +191,12 @@ pub fn is_suspended(webview: &WebView) -> bool {
 
 /// Suspends a hidden WebView2 renderer process to slash RAM usage while keeping scroll/DOM state.
 /// Caller must ensure `webview.set_visible(false)` has been called first.
-pub fn try_suspend(webview: &WebView, app: AppId, proxy: EventLoopProxy<UserEvent>) {
+pub fn try_suspend(
+    webview: &WebView,
+    app: AppId,
+    generation: u64,
+    proxy: EventLoopProxy<UserEvent>,
+) {
     let controller = webview.controller();
     let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
         return;
@@ -168,7 +208,7 @@ pub fn try_suspend(webview: &WebView, app: AppId, proxy: EventLoopProxy<UserEven
         wv3.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(
             move |err, is_successful| {
                 if err.is_ok() {
-                    let _ = proxy.send_event(UserEvent::TabSuspended(app, is_successful));
+                    let _ = proxy.send_event(UserEvent::TabSuspended(app, generation, is_successful));
                 }
                 Ok(())
             },

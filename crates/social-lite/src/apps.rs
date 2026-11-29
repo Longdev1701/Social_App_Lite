@@ -71,13 +71,58 @@ impl AppId {
     }
 
     /// Inactivity duration (seconds) before an inactive tab is automatically suspended via
-    /// `ICoreWebView2_3::TrySuspend`. Messaging apps stay awake for WebSocket delivery;
-    /// Facebook sleeps after 3 min; YouTube sleeps after 4 min only if not playing audio.
+    /// `ICoreWebView2_3::TrySuspend`.
+    /// - Zalo & Messenger stay awake once opened so active chats & WebSocket notifications never drop.
+    /// - Facebook sleeps after 2 minutes inactive.
+    /// - YouTube sleeps after 2 minutes ONLY when NOT playing audio.
     pub const fn auto_sleep_after_secs(self) -> Option<u64> {
         match self {
             Self::Zalo | Self::Messenger => None,
-            Self::Facebook => Some(180),
-            Self::YouTube => Some(240),
+            Self::Facebook => Some(120),
+            Self::YouTube => Some(120),
+        }
+    }
+
+    /// Inactivity duration (seconds) before an inactive heavy tab is completely dropped back to 0 MB
+    /// (preserving `last_url` so clicking it again restores where you left off).
+    /// - Zalo & Messenger are NEVER auto-unloaded once opened (right-click icon to unload manually).
+    /// - Facebook auto-unloads after 5 minutes inactive.
+    /// - YouTube auto-unloads after 5 minutes ONLY when NOT playing audio.
+    pub const fn auto_unload_after_secs(self) -> Option<u64> {
+        match self {
+            Self::Zalo | Self::Messenger => None,
+            Self::Facebook => Some(300),
+            Self::YouTube => Some(300),
+        }
+    }
+
+    /// Returns whether `url` is safe to save and restore after auto-unloading a tab
+    /// (avoids saving transient OAuth/login/checkpoint redirects or blank pages).
+    pub fn is_restorable_url(self, url: &str) -> bool {
+        let lower = url.trim().to_ascii_lowercase();
+        let Some(host) = extract_url_host(&lower) else {
+            return false;
+        };
+        if lower.contains("/login")
+            || lower.contains("/checkpoint")
+            || lower.contains("/recover")
+            || lower.contains("/two_step")
+            || lower.contains("/signin")
+            || lower.contains("/accounts/")
+            || lower.contains("consent.")
+        {
+            return false;
+        }
+        match self {
+            Self::Zalo => host_matches_any(&host, &["chat.zalo.me"]),
+            Self::YouTube => host_matches_any(&host, &["youtube.com"]),
+            Self::Messenger => {
+                host_matches_any(&host, &["messenger.com"])
+                    || (host_matches_any(&host, &["facebook.com"]) && lower.contains("/messages"))
+            }
+            Self::Facebook => {
+                host_matches_any(&host, &["facebook.com"]) && !lower.contains("/messages")
+            }
         }
     }
 
@@ -249,7 +294,19 @@ mod tests {
 
         assert_eq!(AppId::Zalo.auto_sleep_after_secs(), None);
         assert_eq!(AppId::Messenger.auto_sleep_after_secs(), None);
-        assert!(AppId::Facebook.auto_sleep_after_secs().is_some());
-        assert!(AppId::YouTube.auto_sleep_after_secs().is_some());
+        assert_eq!(AppId::Facebook.auto_sleep_after_secs(), Some(120));
+        assert_eq!(AppId::YouTube.auto_sleep_after_secs(), Some(120));
+
+        assert_eq!(AppId::Zalo.auto_unload_after_secs(), None);
+        assert_eq!(AppId::Messenger.auto_unload_after_secs(), None);
+        assert_eq!(AppId::Facebook.auto_unload_after_secs(), Some(300));
+        assert_eq!(AppId::YouTube.auto_unload_after_secs(), Some(300));
+
+        assert!(AppId::YouTube.is_restorable_url("https://www.youtube.com/watch?v=abc123"));
+        assert!(!AppId::YouTube.is_restorable_url("https://accounts.google.com/v3/signin"));
+        assert!(AppId::Facebook.is_restorable_url("https://www.facebook.com/groups/rust"));
+        assert!(!AppId::Facebook.is_restorable_url("https://www.facebook.com/login/"));
+        assert!(!AppId::Facebook.is_restorable_url("https://www.facebook.com/messages/t/123"));
+        assert!(AppId::Messenger.is_restorable_url("https://www.facebook.com/messages/t/123"));
     }
 }
