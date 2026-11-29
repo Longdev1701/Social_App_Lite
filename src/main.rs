@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 
+mod updater;
+
 use std::collections::HashSet;
 use std::env;
 use std::ffi::OsStr;
@@ -11,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use tao::dpi::LogicalSize;
@@ -49,9 +51,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallWindowProcW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, MessageBoxW, PostMessageW,
     RegisterWindowMessageW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TrackPopupMenu,
     GWLP_WNDPROC, HICON, HWND_BROADCAST, ICON_BIG, ICON_SMALL, IDI_APPLICATION, IDNO, IDYES, MB_ICONERROR,
-    MB_ICONQUESTION, MB_YESNO, MB_YESNOCANCEL, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
-    SW_HIDE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, WM_HOTKEY, WM_LBUTTONUP, WM_NULL,
-    WM_RBUTTONUP, WM_SETICON, WM_USER, WNDPROC,
+    MB_ICONINFORMATION, MB_ICONQUESTION, MB_YESNO, MB_YESNOCANCEL, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+    MF_UNCHECKED, SW_HIDE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, WM_HOTKEY,
+    WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_SETICON, WM_USER, WNDPROC,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -61,6 +63,11 @@ enum UserEvent {
     ReloadPage,
     TrimRamNow,
     CleanDiskStorage,
+    CheckForUpdates,
+    NotifyUpdateAvailable,
+    PromptInstallUpdate,
+    NotifyUpToDate,
+    NotifyUpdateError,
     ToggleStartup,
     ExitApp,
     PeriodicTrim,
@@ -75,17 +82,21 @@ const IDM_TOGGLE: usize = 2001;
 const IDM_RAM_CLEAN: usize = 2002;
 const IDM_DISK_CLEAN: usize = 2003;
 const IDM_RELOAD: usize = 2004;
-const IDM_STARTUP: usize = 2005;
-const IDM_EXIT: usize = 2006;
+const IDM_UPDATE: usize = 2005;
+const IDM_STARTUP: usize = 2006;
+const IDM_EXIT: usize = 2007;
 
 static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 static WM_WAKE_INSTANCE: AtomicU32 = AtomicU32::new(0);
 static WM_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static IS_WINDOW_VISIBLE: AtomicBool = AtomicBool::new(true);
+static IS_UPDATING: AtomicBool = AtomicBool::new(false);
 static LAST_UNREAD: AtomicU32 = AtomicU32::new(0);
 static EVENT_PROXY: OnceLock<EventLoopProxy<UserEvent>> = OnceLock::new();
 static USER_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+static LATEST_UPDATE: Mutex<Option<updater::ReleaseInfo>> = Mutex::new(None);
+static LAST_UPDATE_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
 fn to_wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
@@ -446,9 +457,21 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
         disk_mb
     ));
     let reload_str = to_wide("Tải lại trang (F5)");
+    let update_label = match LATEST_UPDATE.lock().ok().and_then(|g| g.clone()) {
+        Some(info) => format!(
+            "⬆ Cập nhật bản mới {} (Hiện tại: v{})",
+            info.tag,
+            updater::CURRENT_VERSION
+        ),
+        None => format!("Kiểm tra cập nhật từ GitHub (v{})", updater::CURRENT_VERSION),
+    };
+    let update_str = to_wide(&update_label);
     let startup_str = to_wide("Khởi động cùng Windows (Thay Zalo cũ)");
     let exit_str = to_wide("Thoát hoàn toàn");
-    let badge_str = to_wide("⚡ Zalo Lite v1.1 - Native Rust Edition");
+    let badge_str = to_wide(&format!(
+        "⚡ Zalo Lite v{} - Native Rust Edition",
+        updater::CURRENT_VERSION
+    ));
 
     AppendMenuW(hmenu, MF_STRING | MF_GRAYED, 0, badge_str.as_ptr());
     AppendMenuW(hmenu, MF_SEPARATOR, 0, null());
@@ -456,6 +479,7 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
     AppendMenuW(hmenu, MF_STRING, IDM_RAM_CLEAN, ram_info_str.as_ptr());
     AppendMenuW(hmenu, MF_STRING, IDM_DISK_CLEAN, disk_info_str.as_ptr());
     AppendMenuW(hmenu, MF_STRING, IDM_RELOAD, reload_str.as_ptr());
+    AppendMenuW(hmenu, MF_STRING, IDM_UPDATE, update_str.as_ptr());
 
     let startup_flags = if is_startup_enabled() {
         MF_STRING | MF_CHECKED
@@ -495,6 +519,9 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
             }
             IDM_RELOAD => {
                 let _ = proxy.send_event(UserEvent::ReloadPage);
+            }
+            IDM_UPDATE => {
+                let _ = proxy.send_event(UserEvent::CheckForUpdates);
             }
             IDM_STARTUP => {
                 let _ = proxy.send_event(UserEvent::ToggleStartup);
@@ -605,7 +632,12 @@ fn main() {
     let start_minimized = args.iter().any(|a| a.eq_ignore_ascii_case("--minimized"));
     let clean_safe_mode = args.iter().any(|a| a.eq_ignore_ascii_case("--clean-safe"));
     let clean_deep_mode = args.iter().any(|a| a.eq_ignore_ascii_case("--clean-deep"));
+    let updated_to_tag = args
+        .windows(2)
+        .find(|w| w[0].eq_ignore_ascii_case("--updated-to"))
+        .map(|w| w[1].clone());
     let is_restart_clean = clean_safe_mode || clean_deep_mode;
+    let wait_for_previous = is_restart_clean || updated_to_tag.is_some();
 
     let wake_msg = unsafe { RegisterWindowMessageW(to_wide("WM_SHOW_ZALOLITE_INSTANCE").as_ptr()) };
     WM_WAKE_INSTANCE.store(wake_msg, Ordering::Relaxed);
@@ -614,9 +646,17 @@ fn main() {
     WM_TASKBAR_CREATED.store(taskbar_msg, Ordering::Relaxed);
 
     // Ensure only a single instance runs per user session; wake existing window if already running
-    let Some(instance_mutex) = acquire_single_instance_mutex(wake_msg, is_restart_clean) else {
+    let Some(instance_mutex) = acquire_single_instance_mutex(wake_msg, wait_for_previous) else {
         return;
     };
+
+    if wait_for_previous {
+        // Give exiting instance & WebView2 subprocesses a brief moment to release all file locks
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    // Remove leftover `.exe.old` / `.exe.new` from any previous self-update
+    updater::cleanup_old_update_files();
 
     let mut user_data_dir = env::var("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -625,11 +665,6 @@ fn main() {
     user_data_dir.push("UserData");
     let _ = fs::create_dir_all(&user_data_dir);
     let _ = USER_DATA_DIR.set(user_data_dir.clone());
-
-    if is_restart_clean {
-        // Give exiting WebView2 subprocesses a brief moment to release all file locks
-        std::thread::sleep(Duration::from_millis(500));
-    }
 
     // Automatically clean safe temp/cache junk on every startup (or deep clean IndexedDB if requested)
     let (freed_bytes, remaining_bytes) = cleanup_user_data(&user_data_dir, clean_deep_mode);
@@ -757,8 +792,35 @@ fn main() {
                     freed_mb, remain_mb
                 ),
             );
+        } else if let Some(ref tag) = updated_to_tag {
+            show_tray_balloon(
+                hwnd,
+                "Zalo Lite - Cập nhật thành công!",
+                &format!("Bạn đang sử dụng phiên bản mới nhất {}.", tag),
+            );
         }
     }
+
+    // Background thread for silent GitHub Release update check (12s after startup, then every 6 hours)
+    let update_proxy = proxy.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(12));
+        loop {
+            if let Ok(Some(info)) = updater::check_latest_release() {
+                let is_new_notice = if let Ok(mut guard) = LATEST_UPDATE.lock() {
+                    let changed = guard.as_ref().map(|g| g.tag.as_str()) != Some(info.tag.as_str());
+                    *guard = Some(info);
+                    changed
+                } else {
+                    false
+                };
+                if is_new_notice {
+                    let _ = update_proxy.send_event(UserEvent::NotifyUpdateAvailable);
+                }
+            }
+            std::thread::sleep(Duration::from_secs(6 * 3600));
+        }
+    });
 
     // Background thread for automatic initial & periodic RAM trimming
     let trim_proxy = proxy.clone();
@@ -873,6 +935,123 @@ fn main() {
                             }
                             *control_flow = ControlFlow::Exit;
                         }
+                    }
+                }
+                UserEvent::CheckForUpdates => {
+                    if IS_UPDATING.load(Ordering::Relaxed) {
+                        unsafe {
+                            show_tray_balloon(
+                                hwnd,
+                                "Zalo Lite - Đang cập nhật",
+                                "Đang tải bản cập nhật từ GitHub, vui lòng chờ giây lát...",
+                            );
+                        }
+                    } else if LATEST_UPDATE.lock().ok().and_then(|g| g.clone()).is_some() {
+                        let _ = proxy.send_event(UserEvent::PromptInstallUpdate);
+                    } else {
+                        unsafe {
+                            show_tray_balloon(
+                                hwnd,
+                                "Zalo Lite - Kiểm tra cập nhật",
+                                "Đang kiểm tra phiên bản mới nhất trên GitHub...",
+                            );
+                        }
+                        let check_proxy = proxy.clone();
+                        std::thread::spawn(move || match updater::check_latest_release() {
+                            Ok(Some(info)) => {
+                                if let Ok(mut guard) = LATEST_UPDATE.lock() {
+                                    *guard = Some(info);
+                                }
+                                let _ = check_proxy.send_event(UserEvent::PromptInstallUpdate);
+                            }
+                            Ok(None) => {
+                                let _ = check_proxy.send_event(UserEvent::NotifyUpToDate);
+                            }
+                            Err(err) => {
+                                if let Ok(mut guard) = LAST_UPDATE_ERROR.lock() {
+                                    *guard = Some(err);
+                                }
+                                let _ = check_proxy.send_event(UserEvent::NotifyUpdateError);
+                            }
+                        });
+                    }
+                }
+                UserEvent::NotifyUpdateAvailable => {
+                    if let Some(info) = LATEST_UPDATE.lock().ok().and_then(|g| g.clone()) {
+                        unsafe {
+                            show_tray_balloon(
+                                hwnd,
+                                &format!("Zalo Lite có bản mới {}!", info.tag),
+                                "Chuột phải vào icon Zalo dưới khay hệ thống -> Cập nhật bản mới để tự nâng cấp.",
+                            );
+                        }
+                    }
+                }
+                UserEvent::PromptInstallUpdate => {
+                    if let Some(info) = LATEST_UPDATE.lock().ok().and_then(|g| g.clone()) {
+                        let title = to_wide("Zalo Lite - Có phiên bản mới trên GitHub");
+                        let body = to_wide(&format!(
+                            "Đã có phiên bản mới: Zalo Lite {} (bạn đang dùng v{}).\n\nBạn có muốn tự động tải về từ GitHub và cập nhật ngay bây giờ không?\n(Ứng dụng sẽ tự khởi động lại trong vài giây và giữ nguyên đăng nhập)",
+                            info.tag,
+                            updater::CURRENT_VERSION
+                        ));
+                        let choice = unsafe {
+                            MessageBoxW(hwnd, body.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONINFORMATION)
+                        };
+                        if choice == IDYES {
+                            IS_UPDATING.store(true, Ordering::Relaxed);
+                            unsafe {
+                                show_tray_balloon(
+                                    hwnd,
+                                    "Zalo Lite - Đang tải cập nhật",
+                                    &format!("Đang tải Zalo Lite {} từ GitHub Releases...", info.tag),
+                                );
+                            }
+                            let dl_proxy = proxy.clone();
+                            std::thread::spawn(move || match updater::download_and_apply_update(&info) {
+                                Ok(exe_path) => {
+                                    let _ = Command::new(exe_path).args(["--updated-to", &info.tag]).spawn();
+                                    let _ = dl_proxy.send_event(UserEvent::ExitApp);
+                                }
+                                Err(err) => {
+                                    IS_UPDATING.store(false, Ordering::Relaxed);
+                                    if let Ok(mut guard) = LAST_UPDATE_ERROR.lock() {
+                                        *guard = Some(err);
+                                    }
+                                    let _ = dl_proxy.send_event(UserEvent::NotifyUpdateError);
+                                }
+                            });
+                        }
+                    }
+                }
+                UserEvent::NotifyUpToDate => {
+                    unsafe {
+                        show_tray_balloon(
+                            hwnd,
+                            "Zalo Lite - Đã mới nhất",
+                            &format!(
+                                "Bạn đang sử dụng phiên bản mới nhất (v{}).",
+                                updater::CURRENT_VERSION
+                            ),
+                        );
+                    }
+                }
+                UserEvent::NotifyUpdateError => {
+                    let err_msg = LAST_UPDATE_ERROR
+                        .lock()
+                        .ok()
+                        .and_then(|mut g| g.take())
+                        .unwrap_or_else(|| "Không kết nối được tới GitHub".to_string());
+                    let title = to_wide("Zalo Lite - Lỗi cập nhật");
+                    let body = to_wide(&format!(
+                        "Không thể tự động cập nhật ({}).\n\nBạn có muốn mở trang GitHub Releases trên trình duyệt để tải thủ công không?",
+                        err_msg
+                    ));
+                    let choice = unsafe {
+                        MessageBoxW(hwnd, body.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONERROR)
+                    };
+                    if choice == IDYES {
+                        open_in_default_browser(updater::RELEASES_PAGE_URL);
                     }
                 }
                 UserEvent::ToggleStartup => {

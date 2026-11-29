@@ -74,7 +74,7 @@ if (-not $IsMsvc) {
     }
 }
 
-foreach ($File in @("zalolite.ico", "install.bat", "uninstall.bat", "LICENSE", "README.md")) {
+foreach ($File in @("zalolite.ico", "install.bat", "update.bat", "uninstall.bat", "LICENSE", "README.md")) {
     $Src = Join-Path $RepoRoot $File
     if (Test-Path $Src) {
         Copy-Item $Src (Join-Path $StageDir $File) -Force

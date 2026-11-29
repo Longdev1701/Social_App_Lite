@@ -1,6 +1,6 @@
 [package]
 name = "zalo-lite"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "Zalo Lite - Native Rust & WebView2 desktop client for Zalo with ultra-low RAM usage"
 license = "MIT"
@@ -16,6 +16,7 @@ wry = "0.47"
 version = "0.59"
 features = [
     "Win32_Foundation",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_System_LibraryLoader",
     "Win32_System_ProcessStatus",

@@ -4,6 +4,7 @@
 #>
 param(
     [switch]$BuildFromSource,
+    [switch]$ForceDownload,
     [switch]$AutoStart,
     [switch]$NoLaunch,
     [switch]$Silent
@@ -33,7 +34,7 @@ $CandidateLocal   = Join-Path $RootDir "zalo-lite.exe"
 $CandidateTarget  = Join-Path $RootDir "target\release\zalo-lite.exe"
 $CandidateDist    = Join-Path $RootDir "dist\zalo-lite.exe"
 
-if (-not $BuildFromSource) {
+if (-not $BuildFromSource -and -not $ForceDownload) {
     if (Test-Path $CandidateLocal) {
         $SourceExe = $CandidateLocal
         $MaybeDll = Join-Path $RootDir "WebView2Loader.dll"
