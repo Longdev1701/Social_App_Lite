@@ -1,6 +1,6 @@
 [package]
 name = "zalo-lite"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2021"
 description = "Zalo Lite - Native Rust & WebView2 desktop client for Zalo with ultra-low RAM usage"
 license = "MIT"

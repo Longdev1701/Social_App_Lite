@@ -2866,7 +2866,7 @@ dependencies = [
 
 [[package]]
 name = "zalo-lite"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "tao",
  "windows-sys 0.59.0",
