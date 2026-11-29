@@ -1,0 +1,64 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build & Publish Windows Release
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build & Package Release
+        shell: pwsh
+        run: .\scripts\build.ps1 -Target x86_64-pc-windows-msvc
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          name: Zalo Lite ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }} (Windows x64)
+          generate_release_notes: true
+          body: |
+            ## ⚡ Zalo Lite (Rust Edition) — Bản phát hành cho Windows 64-bit
+
+            ### 📥 Cách dùng nhanh
+            - **Chạy ngay không cần cài đặt:** Tải `zalo-lite.exe` và double-click để sử dụng.
+            - **Cài đặt đầy đủ (có Shortcut Desktop, Start Menu & Tự khởi động):** Tải `ZaloLite-Windows-x64-Portable.zip`, giải nén rồi chạy `install.bat`.
+
+            ### ✨ Tính năng chính
+            - Siêu nhẹ RAM nhờ lõi **Native Rust + Microsoft Edge WebView2** (chỉ tốn vài MB cho tiến trình chính).
+            - Tự động dọn RAM định kỳ & khi ẩn xuống khay hệ thống (`System Tray`).
+            - Phím tắt toàn cục `Alt + Z` để bật/ẩn nhanh cửa sổ Zalo.
+            - Tự chặn chạy trùng nhiều cửa sổ (Single Instance).
+            - Thông báo tin nhắn mới ở góc màn hình khi đang ẩn.
+            - Tự ẩn banner mời tải Zalo PC.
+
+            ### 💻 Yêu cầu hệ thống
+            - Windows 10 / Windows 11 (64-bit) với **Microsoft Edge WebView2 Runtime** (có sẵn trên Windows 11 & Windows 10 mới).
+          files: |
+            dist/zalo-lite.exe
+            dist/ZaloLite-Windows-x64-Portable.zip
+            dist/SHA256SUMS.txt

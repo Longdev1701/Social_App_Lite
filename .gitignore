@@ -1,0 +1,17 @@
+# Rust build artifacts
+/target/
+/dist/
+
+# Compiled binaries & libraries (distributed via GitHub Releases)
+*.exe
+*.dll
+*.pdb
+*.zip
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+.vscode/
+.idea/
