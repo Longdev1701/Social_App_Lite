@@ -42,7 +42,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallWindowProcW, CreatePopupMenu, DestroyMenu, GetClientRect, GetCursorPos,
-    MessageBoxW, PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow,
+    IsIconic, MessageBoxW, PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow,
     SetWindowLongPtrW, ShowWindow, TrackPopupMenu, GWLP_WNDPROC, ICON_BIG, ICON_SMALL, IDYES,
     MB_ICONERROR, MB_ICONINFORMATION, MB_YESNO, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SW_HIDE, SW_RESTORE, SW_SHOW,
     TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONUP, WM_NULL,
@@ -166,6 +166,12 @@ fn client_physical_size(hwnd: HWND) -> (i32, i32) {
     ((rc.right - rc.left).max(1), (rc.bottom - rc.top).max(1))
 }
 
+fn compute_sidebar_width(w: i32, scale: f64) -> i32 {
+    let max_w = (w / 2).max(1);
+    let min_w = 44.min(max_w);
+    ((SIDEBAR_LOGICAL_WIDTH * scale).round() as i32).clamp(min_w, max_w)
+}
+
 fn compute_layout_metrics(window: &Window, hwnd: HWND, fullscreen: bool) -> (i32, i32, i32, Rect) {
     let (w, h) = client_physical_size(hwnd);
     if fullscreen {
@@ -177,7 +183,7 @@ fn compute_layout_metrics(window: &Window, hwnd: HWND, fullscreen: bool) -> (i32
     }
 
     let scale = window.scale_factor();
-    let sidebar_w = ((SIDEBAR_LOGICAL_WIDTH * scale).round() as i32).clamp(44, w / 2);
+    let sidebar_w = compute_sidebar_width(w, scale);
     let content_w = (w - sidebar_w).max(1);
 
     let content_rect = Rect {
@@ -736,6 +742,9 @@ fn show_window_gracefully(
     state: &mut HubState,
     chrome: &NativeChrome,
 ) {
+    let was_hidden = !IS_WINDOW_VISIBLE.load(Ordering::Relaxed);
+    let was_minimized = window.is_minimized() || unsafe { IsIconic(hwnd) != 0 };
+
     if let Some(active_app) = state.active {
         let active_idx = active_app.index();
         state.tabs[active_idx].last_inactive_at = None;
@@ -746,17 +755,26 @@ fn show_window_gracefully(
         }
     }
 
-    window.set_visible(true);
-    window.set_minimized(false);
+    if was_hidden {
+        window.set_visible(true);
+    }
+    if was_minimized {
+        window.set_minimized(false);
+    }
     window.set_focus();
     IS_WINDOW_VISIBLE.store(true, Ordering::Relaxed);
     unsafe {
-        ShowWindow(hwnd, SW_RESTORE);
-        ShowWindow(hwnd, SW_SHOW);
+        if was_minimized {
+            ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            ShowWindow(hwnd, SW_SHOW);
+        }
         SetForegroundWindow(hwnd);
     }
     state.apply_layout(window, hwnd, chrome);
-    chrome.trigger_unfold_replay();
+    if was_hidden || was_minimized {
+        chrome.trigger_unfold_replay();
+    }
     if let Some(active_app) = state.active {
         if let Some(ref wv) = state.tabs[active_app.index()].webview {
             let _ = wv.focus();
@@ -946,11 +964,23 @@ fn main() {
                 }
             }
             Event::WindowEvent {
-                event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. },
+                event: WindowEvent::Resized(size),
                 ..
             } => {
-                state.apply_layout(&window, hwnd, &chrome);
-                state.sync_chrome(&window, &chrome);
+                // Skip layout when minimized (0x0 client rect) so child windows/WebViews are never resized to 0x0.
+                if size.width > 0 && size.height > 0 && !window.is_minimized() {
+                    state.apply_layout(&window, hwnd, &chrome);
+                    state.sync_chrome(&window, &chrome);
+                }
+            }
+            Event::WindowEvent {
+                event: WindowEvent::ScaleFactorChanged { .. },
+                ..
+            } => {
+                if !window.is_minimized() {
+                    state.apply_layout(&window, hwnd, &chrome);
+                    state.sync_chrome(&window, &chrome);
+                }
             }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
@@ -1634,4 +1664,23 @@ fn main() {
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_compute_sidebar_width_never_panics_when_minimized() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for w in [0, 1, 2, 10, 43, 44, 87, 88, 560, 1280] {
+                let sw = compute_sidebar_width(w, scale);
+                assert!(sw >= 1, "sidebar width must be positive for w={w}, scale={scale}");
+                assert!(
+                    sw <= (w / 2).max(1),
+                    "sidebar width {sw} exceeded half width for w={w}, scale={scale}"
+                );
+            }
+        }
+    }
 }
