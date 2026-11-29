@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v1.0.0)'
+        description: 'Release tag name (e.g. v2.0.0)'
         required: true
-        default: 'v1.0.0'
+        default: 'v2.0.0'
 
 permissions:
   contents: write
@@ -31,7 +31,10 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Build & Package Release
+      - name: Run workspace unit tests
+        run: cargo test --workspace
+
+      - name: Build & Package Release (Zalo Lite + Social Lite)
         shell: pwsh
         run: .\scripts\build.ps1 -Target x86_64-pc-windows-msvc
 
@@ -39,26 +42,31 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-          name: Zalo Lite ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }} (Windows x64)
+          name: Zalo Lite & Social Lite ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }} (Windows x64)
           generate_release_notes: true
           body: |
-            ## ⚡ Zalo Lite (Rust Edition) — Bản phát hành cho Windows 64-bit
+            ## ⚡ Zalo Lite & Social Lite (Rust Edition) — Bản phát hành cho Windows 64-bit
 
-            ### 📥 Cách dùng nhanh
-            - **Chạy ngay không cần cài đặt:** Tải `zalo-lite.exe` và double-click để sử dụng.
-            - **Cài đặt đầy đủ (có Shortcut Desktop, Start Menu & Tự khởi động):** Tải `ZaloLite-Windows-x64-Portable.zip`, giải nén rồi chạy `install.bat`.
+            ### 📥 Chọn bản tải phù hợp nhu cầu
 
-            ### ✨ Tính năng chính
-            - **Tự động cập nhật từ GitHub (v1.2.0)**: tự kiểm tra GitHub Releases khi khởi động & mỗi 6 giờ, hiện thông báo khi có bản mới và tự tải + nâng cấp 1 click ngay từ menu khay hệ thống (giữ nguyên đăng nhập).
-            - **Siêu nhẹ RAM & ổ đĩa** nhờ lõi Native Rust + Microsoft Edge WebView2 (~650 KB file chạy).
-            - **Tối ưu dung lượng ổ đĩa tối đa**: tự dọn cache tạm khi khởi động (giữ đăng nhập), nút **Dọn dung lượng ổ đĩa** 2 chế độ (An toàn / Dọn tối đa), tự bật nén NTFS, chặn link ngoài mở trong WebView2, siết cache xuống 5 MB.
-            - Tự động dọn RAM định kỳ & khi ẩn xuống khay hệ thống (`System Tray`).
-            - Click trái 1 lần vào icon khay hệ thống hoặc phím tắt `Alt + Z` để mở/ẩn nhanh.
-            - Tự chặn chạy trùng nhiều cửa sổ (Single Instance), thông báo tin nhắn mới, ẩn banner tải Zalo PC.
+            1. **Bản chỉ có Zalo (giữ nguyên siêu nhẹ như cũ):**
+               - **Chạy ngay (Portable):** Tải `zalo-lite.exe` và double-click để sử dụng.
+               - **Cài đặt đầy đủ:** Tải `ZaloLite-Windows-x64-Portable.zip`, giải nén rồi chạy `install.bat`.
+            2. **MỚI — Bản All-in-One 4-in-1 (Zalo + YouTube + Messenger + Facebook):**
+               - **Chạy ngay (Portable):** Tải `social-lite.exe` và double-click để dùng đủ 4 nền tảng trong 1 cửa sổ duy nhất.
+               - **Cài đặt đầy đủ:** Tải `SocialLite-Windows-x64-Portable.zip`, giải nén rồi chạy `install-social.bat`.
+
+            ### ✨ Điểm nổi bật ở bản v2.0.0
+            - **Thêm `social-lite.exe` All-in-One (~800 KB):** Tích hợp Zalo, YouTube, Messenger (`facebook.com/messages`, dùng chung phiên đăng nhập Facebook) và Facebook trên thanh Sidebar dọc gọn gàng (`Ctrl + 1/2/3/4`, mở/ẩn `Alt + X`).
+            - **Tiết kiệm RAM thông minh trên 4 app:** Tải lười (mới mở chỉ nạp Zalo, 3 app kia 0 MB cho đến khi bấm), tự ngủ tab Facebook sau 3 phút (`TrySuspend`), bảo vệ nhạc nền YouTube không bị ngắt khi ẩn cửa sổ, chuột phải tab để đóng về 0 MB ngay.
+            - **Tối ưu tốc độ load ảnh Zalo vượt trội:** Tăng bộ đệm cache hợp lý, giữ cache ảnh/avatar/sticker qua các lần mở và chỉ xả Working Set khi cửa sổ ẩn xuống khay hệ thống — hết giật/load ảnh chậm.
+            - **An toàn 100% khi chạy song song cả 2 bản:** Tách biệt hoàn toàn `UserData`, Mutex, Registry tự khởi động, phím tắt (`Alt + Z` vs `Alt + X`) và tự động cập nhật đúng file `.exe` của từng bản.
 
             ### 💻 Yêu cầu hệ thống
             - Windows 10 / Windows 11 (64-bit) với **Microsoft Edge WebView2 Runtime** (có sẵn trên Windows 11 & Windows 10 mới).
           files: |
             dist/zalo-lite.exe
             dist/ZaloLite-Windows-x64-Portable.zip
+            dist/social-lite.exe
+            dist/SocialLite-Windows-x64-Portable.zip
             dist/SHA256SUMS.txt

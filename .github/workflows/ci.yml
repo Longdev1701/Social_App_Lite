@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 'mthanh/**' ]
   pull_request:
     branches: [ main ]
 
@@ -24,22 +24,27 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
+      - name: Run unit tests
+        run: cargo test --workspace
+
       - name: Run Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Build release binary
-        run: cargo build --release --target x86_64-pc-windows-msvc
+      - name: Build release binaries
+        run: cargo build --release --workspace --target x86_64-pc-windows-msvc
 
-      - name: Package portable artifact
+      - name: Package portable artifacts
         shell: pwsh
         run: .\scripts\build.ps1 -Target x86_64-pc-windows-msvc -SkipBuild
 
-      - name: Upload build artifact
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ZaloLite-Windows-x64
+          name: ZaloLite-And-SocialLite-Windows-x64
           path: |
             dist/zalo-lite.exe
             dist/ZaloLite-Windows-x64-Portable.zip
+            dist/social-lite.exe
+            dist/SocialLite-Windows-x64-Portable.zip
             dist/SHA256SUMS.txt
           retention-days: 14

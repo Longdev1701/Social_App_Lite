@@ -1,0 +1,186 @@
+use lite_core::{extract_url_host, host_matches_any};
+use tao::event_loop::EventLoopProxy;
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2_3, ICoreWebView2_8, COREWEBVIEW2_PERMISSION_KIND,
+    COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
+    COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+    COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+};
+use webview2_com::{
+    take_pwstr, ContainsFullScreenElementChangedEventHandler,
+    IsDocumentPlayingAudioChangedEventHandler, PermissionRequestedEventHandler,
+    TrySuspendCompletedHandler,
+};
+use windows::core::{Interface, PWSTR};
+use windows::Win32::Foundation::BOOL;
+use windows::Win32::System::WinRT::EventRegistrationToken;
+use wry::{WebView, WebViewExtWindows};
+
+use crate::apps::{AppId, TRUSTED_PERMISSION_DOMAINS};
+use crate::UserEvent;
+
+/// Attaches native WebView2 COM event handlers for:
+/// 1. Fullscreen transitions (YouTube / Facebook video fullscreen)
+/// 2. Trusted permissions (Microphone, Camera, Notifications, Clipboard, Autoplay)
+/// 3. Live audio playback state (`IsDocumentPlayingAudioChanged`)
+pub fn attach_com_handlers(webview: &WebView, app: AppId, proxy: EventLoopProxy<UserEvent>) {
+    let controller = webview.controller();
+    let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
+        return;
+    };
+
+    // 1. Fullscreen handler (hides sidebar + enters native borderless fullscreen on YouTube/FB video)
+    let fs_proxy = proxy.clone();
+    let mut fs_token = EventRegistrationToken::default();
+    let _ = unsafe {
+        core.add_ContainsFullScreenElementChanged(
+            &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |sender, _| {
+                if let Some(wv) = sender {
+                    let mut is_fs = BOOL(0);
+                    if wv.ContainsFullScreenElement(&mut is_fs).is_ok() {
+                        let _ = fs_proxy
+                            .send_event(UserEvent::FullscreenChanged(app, is_fs.as_bool()));
+                    }
+                }
+                Ok(())
+            })),
+            &mut fs_token,
+        )
+    };
+
+    // 2. Trusted permission handler (Microphone/Camera for Zalo & Messenger calls, Notifications, Clipboard)
+    let mut perm_token = EventRegistrationToken::default();
+    let _ = unsafe {
+        core.add_PermissionRequested(
+            &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut uri_ptr = PWSTR::null();
+                if args.Uri(&mut uri_ptr).is_ok() {
+                    let uri = take_pwstr(uri_ptr);
+                    if let Some(host) = extract_url_host(&uri) {
+                        if host_matches_any(&host, TRUSTED_PERMISSION_DOMAINS) {
+                            let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                            if args.PermissionKind(&mut kind).is_ok()
+                                && (kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
+                                    || kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA
+                                    || kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS
+                                    || kind == COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ
+                                    || kind == COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY)
+                            {
+                                let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            })),
+            &mut perm_token,
+        )
+    };
+
+    // 3. Native Chromium audio state change handler (protects YouTube background music from suspension)
+    if let Ok(wv8) = core.cast::<ICoreWebView2_8>() {
+        let audio_proxy = proxy;
+        let mut audio_token = EventRegistrationToken::default();
+        let _ = unsafe {
+            wv8.add_IsDocumentPlayingAudioChanged(
+                &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |sender, _| {
+                    if let Some(wv) = sender {
+                        if let Ok(inner8) = wv.cast::<ICoreWebView2_8>() {
+                            let mut playing = BOOL(0);
+                            if inner8.IsDocumentPlayingAudio(&mut playing).is_ok() {
+                                let _ = audio_proxy.send_event(UserEvent::AudioStateChanged(
+                                    app,
+                                    playing.as_bool(),
+                                ));
+                            }
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut audio_token,
+            )
+        };
+    }
+}
+
+pub fn is_playing_audio(webview: &WebView) -> bool {
+    let controller = webview.controller();
+    let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
+        return false;
+    };
+    let Ok(wv8) = core.cast::<ICoreWebView2_8>() else {
+        return false;
+    };
+    let mut playing = BOOL(0);
+    unsafe { wv8.IsDocumentPlayingAudio(&mut playing).is_ok() && playing.as_bool() }
+}
+
+pub fn is_muted(webview: &WebView) -> bool {
+    let controller = webview.controller();
+    let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
+        return false;
+    };
+    let Ok(wv8) = core.cast::<ICoreWebView2_8>() else {
+        return false;
+    };
+    let mut muted = BOOL(0);
+    unsafe { wv8.IsMuted(&mut muted).is_ok() && muted.as_bool() }
+}
+
+pub fn set_muted(webview: &WebView, muted: bool) {
+    let controller = webview.controller();
+    if let Ok(core) = unsafe { controller.CoreWebView2() } {
+        if let Ok(wv8) = core.cast::<ICoreWebView2_8>() {
+            let _ = unsafe { wv8.SetIsMuted(muted) };
+        }
+    }
+}
+
+pub fn is_suspended(webview: &WebView) -> bool {
+    let controller = webview.controller();
+    let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
+        return false;
+    };
+    let Ok(wv3) = core.cast::<ICoreWebView2_3>() else {
+        return false;
+    };
+    let mut suspended = BOOL(0);
+    unsafe { wv3.IsSuspended(&mut suspended).is_ok() && suspended.as_bool() }
+}
+
+/// Suspends a hidden WebView2 renderer process to slash RAM usage while keeping scroll/DOM state.
+/// Caller must ensure `webview.set_visible(false)` has been called first.
+pub fn try_suspend(webview: &WebView, app: AppId, proxy: EventLoopProxy<UserEvent>) {
+    let controller = webview.controller();
+    let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
+        return;
+    };
+    let Ok(wv3) = core.cast::<ICoreWebView2_3>() else {
+        return;
+    };
+    let _ = unsafe {
+        wv3.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(
+            move |err, is_successful| {
+                if err.is_ok() {
+                    let _ = proxy.send_event(UserEvent::TabSuspended(app, is_successful));
+                }
+                Ok(())
+            },
+        )))
+    };
+}
+
+pub fn resume(webview: &WebView) {
+    let controller = webview.controller();
+    if let Ok(core) = unsafe { controller.CoreWebView2() } {
+        if let Ok(wv3) = core.cast::<ICoreWebView2_3>() {
+            let mut suspended = BOOL(0);
+            if unsafe { wv3.IsSuspended(&mut suspended).is_ok() && suspended.as_bool() } {
+                let _ = unsafe { wv3.Resume() };
+            }
+        }
+    }
+}
