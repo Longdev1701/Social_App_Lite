@@ -13,6 +13,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
@@ -27,7 +28,8 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::ProcessStatus::{
-    K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    K32EmptyWorkingSet, K32GetPerformanceInfo, K32GetProcessMemoryInfo, K32QueryWorkingSet,
+    PERFORMANCE_INFORMATION, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
 };
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
@@ -493,26 +495,96 @@ pub fn set_all_processes_efficiency_mode(enabled: bool) {
     }
 }
 
+const PSAPI_WS_SHARED_BIT: usize = 1usize << 8;
+const MAX_WS_QUERY_ENTRIES: usize = 4 * 1024 * 1024; // 16 GB working-set safety cap
+
+fn system_page_size_bytes() -> u64 {
+    static PAGE_SIZE: OnceLock<u64> = OnceLock::new();
+    *PAGE_SIZE.get_or_init(|| unsafe {
+        let mut info: PERFORMANCE_INFORMATION = zeroed();
+        info.cb = size_of::<PERFORMANCE_INFORMATION>() as u32;
+        if K32GetPerformanceInfo(&mut info, info.cb) != FALSE && info.PageSize > 0 {
+            info.PageSize as u64
+        } else {
+            4096
+        }
+    })
+}
+
+/// Fallback for older Windows 10 (<2004) builds that do not support `PROCESS_MEMORY_COUNTERS_EX2`:
+/// walks the process working set via `K32QueryWorkingSet` and counts only non-shared (private)
+/// pages so shared DLLs (`msedge.dll`, system DLLs) are never double-counted.
+unsafe fn query_private_ws_via_working_set_blocks(handle: HANDLE) -> Option<u64> {
+    let mut cap: usize = 4096;
+    for _ in 0..3 {
+        let mut buf: Vec<usize> = vec![0; cap + 1];
+        let cb = (buf.len() * size_of::<usize>()) as u32;
+        if K32QueryWorkingSet(handle, buf.as_mut_ptr().cast::<c_void>(), cb) != FALSE {
+            let count = buf[0].min(cap);
+            let private_pages = buf[1..=count]
+                .iter()
+                .filter(|&&block| (block & PSAPI_WS_SHARED_BIT) == 0)
+                .count() as u64;
+            return Some(private_pages.saturating_mul(system_page_size_bytes()));
+        }
+        let needed = buf[0];
+        if needed == 0 || needed > MAX_WS_QUERY_ENTRIES {
+            return None;
+        }
+        // Add headroom because working set size can grow between the two syscalls.
+        cap = needed.saturating_add(1024).min(MAX_WS_QUERY_ENTRIES);
+    }
+    None
+}
+
+/// Queries a process's **Private Working Set** in bytes — the exact metric Windows Task Manager
+/// displays in its "Memory" column — so shared DLLs (`msedge.dll` ~150-200 MB) mapped across
+/// 10+ `msedgewebview2.exe` child processes are NOT counted repeatedly.
+///
+/// Strategy:
+/// 1. Fast O(1) kernel query via `K32GetProcessMemoryInfo` with `PROCESS_MEMORY_COUNTERS_EX2`
+///    (`PrivateWorkingSetSize`, supported on Windows 10 2004+ & Windows 11).
+/// 2. Exact `K32QueryWorkingSet` non-shared page count on older Windows 10 builds.
+/// 3. Last-resort fallback to `PROCESS_MEMORY_COUNTERS.WorkingSetSize`.
+unsafe fn query_process_private_ws_bytes(handle: HANDLE) -> Option<u64> {
+    let mut pmc_ex2: PROCESS_MEMORY_COUNTERS_EX2 = zeroed();
+    pmc_ex2.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+    if K32GetProcessMemoryInfo(
+        handle,
+        (&mut pmc_ex2 as *mut PROCESS_MEMORY_COUNTERS_EX2).cast::<PROCESS_MEMORY_COUNTERS>(),
+        pmc_ex2.cb,
+    ) != FALSE
+        && pmc_ex2.PrivateWorkingSetSize > 0
+    {
+        return Some(pmc_ex2.PrivateWorkingSetSize as u64);
+    }
+
+    if let Some(private_ws) = query_private_ws_via_working_set_blocks(handle) {
+        return Some(private_ws);
+    }
+
+    let mut pmc: PROCESS_MEMORY_COUNTERS = zeroed();
+    pmc.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    if K32GetProcessMemoryInfo(handle, &mut pmc, pmc.cb) != FALSE {
+        return Some(pmc.WorkingSetSize as u64);
+    }
+    None
+}
+
+/// Returns `(self_mb, total_mb)` measured as **Private Working Set** (matching Windows Task
+/// Manager's "Memory" column) across the Rust host process and all descendant `msedgewebview2.exe`
+/// processes.
 pub fn get_total_ram_mb() -> (f64, f64) {
     unsafe {
-        let mut self_bytes: usize = 0;
-        let mut total_bytes: usize = 0;
-        let mut pmc: PROCESS_MEMORY_COUNTERS = zeroed();
-        pmc.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-
-        if K32GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) != FALSE {
-            self_bytes = pmc.WorkingSetSize;
-            total_bytes += pmc.WorkingSetSize;
-        }
+        let self_bytes = query_process_private_ws_bytes(GetCurrentProcess()).unwrap_or(0);
+        let mut total_bytes: u64 = self_bytes;
 
         let root_pid = GetCurrentProcessId();
         for pid in get_child_pids(root_pid) {
             let h = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
             if !h.is_null() {
-                let mut child_pmc: PROCESS_MEMORY_COUNTERS = zeroed();
-                child_pmc.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-                if K32GetProcessMemoryInfo(h, &mut child_pmc, child_pmc.cb) != FALSE {
-                    total_bytes += child_pmc.WorkingSetSize;
+                if let Some(child_bytes) = query_process_private_ws_bytes(h) {
+                    total_bytes = total_bytes.saturating_add(child_bytes);
                 }
                 CloseHandle(h);
             }
@@ -756,5 +828,40 @@ mod tests {
         assert!(zalo_idb.join("data.ldb").exists());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_private_working_set_measurement_excludes_shared_dlls() {
+        let (self_mb, total_mb) = get_total_ram_mb();
+        assert!(self_mb > 0.0, "expected positive self Private Working Set, got {self_mb}");
+        assert!(
+            total_mb >= self_mb,
+            "expected total RAM ({total_mb}) >= self RAM ({self_mb})"
+        );
+
+        unsafe {
+            let handle = GetCurrentProcess();
+            let private_ws = query_process_private_ws_bytes(handle)
+                .expect("query_process_private_ws_bytes should succeed for current process");
+
+            let mut pmc: PROCESS_MEMORY_COUNTERS = zeroed();
+            pmc.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            assert_ne!(K32GetProcessMemoryInfo(handle, &mut pmc, pmc.cb), FALSE);
+            assert!(
+                private_ws > 0 && private_ws < pmc.WorkingSetSize as u64,
+                "Private Working Set ({private_ws}) must be strictly smaller than total WorkingSetSize ({}) because shared OS DLLs are excluded",
+                pmc.WorkingSetSize
+            );
+
+            // Also verify the K32QueryWorkingSet fallback returns a matching Private Working Set
+            let fallback_ws = query_private_ws_via_working_set_blocks(handle)
+                .expect("K32QueryWorkingSet fallback should succeed on current process");
+            let diff = private_ws.abs_diff(fallback_ws);
+            let tolerance = (private_ws / 5).max(2 * 1024 * 1024);
+            assert!(
+                diff <= tolerance,
+                "EX2 PrivateWorkingSetSize ({private_ws}) and K32QueryWorkingSet fallback ({fallback_ws}) diverged by {diff} bytes"
+            );
+        }
     }
 }

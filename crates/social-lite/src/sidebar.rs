@@ -899,7 +899,7 @@ fn tooltip_for_action(action: SidebarAction, state: &NativeUiSnapshot, drawer_op
         }
         SidebarAction::DiskClean => "Dọn dung lượng ổ đĩa (Giữ nguyên đăng nhập & chat)".to_string(),
         SidebarAction::TrimRam => format!(
-            "Tổng RAM hiện tại: {:.1} MB • Bấm để giải phóng RAM ngay",
+            "RAM thực (Task Manager): {:.1} MB • Bấm để giải phóng RAM ngay",
             state.ram_mb
         ),
     }
