@@ -84,6 +84,10 @@ const STARTUP_REG_NAME: &str = "SocialLite";
 const SINGLE_INSTANCE_MUTEX: &str = "Local\\SocialLiteHubSingleInstanceMutex";
 const WAKE_INSTANCE_MSG: &str = "WM_SHOW_SOCIALLITE_INSTANCE";
 const AUTO_CACHE_CLEAN_THRESHOLD_BYTES: u64 = 350 * 1024 * 1024; // 350 MB across 4 platforms
+// Pages can emit several title updates for one incoming message. Keep a small
+// gap between native notifications, then send one up-to-date summary if more
+// messages arrived during that gap.
+const CHAT_NOTIFICATION_COOLDOWN: Duration = Duration::from_secs(20);
 
 const UPDATE_CONFIG: UpdateConfig = UpdateConfig {
     asset_name: "social-lite.exe",
@@ -204,6 +208,9 @@ struct TabState {
     generation: u64,
     last_url: Option<String>,
     unread: u32,
+    last_notified_unread: u32,
+    last_notification_at: Option<Instant>,
+    notification_pending: bool,
     playing_audio: bool,
     suspended: bool,
     last_inactive_at: Option<Instant>,
@@ -216,6 +223,9 @@ impl TabState {
             generation: 0,
             last_url: None,
             unread: 0,
+            last_notified_unread: 0,
+            last_notification_at: None,
+            notification_pending: false,
             playing_audio: false,
             suspended: false,
             last_inactive_at: None,
@@ -242,7 +252,26 @@ impl TabState {
         self.playing_audio = false;
         self.suspended = false;
         self.unread = 0;
+        self.last_notified_unread = 0;
+        self.last_notification_at = None;
+        self.notification_pending = false;
         self.last_inactive_at = None;
+    }
+}
+
+fn can_emit_chat_notification(tab: &TabState, now: Instant) -> bool {
+    tab.last_notification_at
+        .is_none_or(|last| now.duration_since(last) >= CHAT_NOTIFICATION_COOLDOWN)
+}
+
+fn show_chat_notification(hwnd: HWND, app: AppId, unread: u32) {
+    unsafe {
+        show_tray_balloon(
+            hwnd,
+            TRAY_UID,
+            &format!("Social Lite - Tin nhắn mới ({})", app.name()),
+            &format!("Bạn có {} tin nhắn chưa đọc trên {}.", unread, app.name()),
+        );
     }
 }
 
@@ -1621,6 +1650,25 @@ fn main() {
                     let window_visible = IS_WINDOW_VISIBLE.load(Ordering::Relaxed);
                     let mut any_auto_unloaded = false;
 
+                    // Coalesce messages received during the notification cooldown. This keeps
+                    // one noisy title-update burst from producing a balloon for every message.
+                    let notifications_hidden = !window_visible || window.is_minimized();
+                    for app in AppId::ALL {
+                        let is_hidden_or_other_tab = notifications_hidden || state.active != Some(app);
+                        let tab = &mut state.tabs[app.index()];
+                        if app.notify_balloon()
+                            && is_hidden_or_other_tab
+                            && tab.notification_pending
+                            && tab.unread > tab.last_notified_unread
+                            && can_emit_chat_notification(tab, now)
+                        {
+                            tab.last_notified_unread = tab.unread;
+                            tab.last_notification_at = Some(now);
+                            tab.notification_pending = false;
+                            show_chat_notification(hwnd, app, tab.unread);
+                        }
+                    }
+
                     // Smart lifecycle for heavy tabs (Facebook & paused YouTube):
                     // - Tier 1 (2 min inactive): TrySuspend() freezes JS/timers and preserves DOM
                     // - Facebook is only dropped by an explicit close / "Đóng tab ẩn" so return
@@ -1704,14 +1752,26 @@ fn main() {
                     let is_hidden_or_other_tab = !IS_WINDOW_VISIBLE.load(Ordering::Relaxed)
                         || window.is_minimized()
                         || state.active != Some(app);
-                    if app.notify_balloon() && unread > prev && is_hidden_or_other_tab {
-                        unsafe {
-                            show_tray_balloon(
-                                hwnd,
-                                TRAY_UID,
-                                &format!("Social Lite - Tin nhắn mới ({})", app.name()),
-                                &format!("Bạn có {} tin nhắn chưa đọc trên {}.", unread, app.name()),
-                            );
+                    if !is_hidden_or_other_tab && unread == 0 {
+                        // The user has returned to this chat and cleared the badge, so a later
+                        // incoming message may start a fresh notification sequence.
+                        tab.last_notified_unread = 0;
+                        tab.last_notification_at = None;
+                        tab.notification_pending = false;
+                    }
+                    if app.notify_balloon()
+                        && is_hidden_or_other_tab
+                        && unread > prev
+                        && unread > tab.last_notified_unread
+                    {
+                        if can_emit_chat_notification(tab, Instant::now()) {
+                            let now = Instant::now();
+                            tab.last_notified_unread = unread;
+                            tab.last_notification_at = Some(now);
+                            tab.notification_pending = false;
+                            show_chat_notification(hwnd, app, unread);
+                        } else {
+                            tab.notification_pending = true;
                         }
                     }
                     state.update_window_and_tray_title(&window, hwnd);
@@ -1800,5 +1860,16 @@ mod tests {
             active_memory_usage_level(AppId::Facebook),
             MemoryUsageLevel::Normal
         ));
+    }
+
+    #[test]
+    fn test_chat_notifications_obey_cooldown() {
+        let now = Instant::now();
+        let mut tab = TabState::new();
+
+        assert!(can_emit_chat_notification(&tab, now));
+        tab.last_notification_at = Some(now);
+        assert!(!can_emit_chat_notification(&tab, now + Duration::from_secs(19)));
+        assert!(can_emit_chat_notification(&tab, now + CHAT_NOTIFICATION_COOLDOWN));
     }
 }
