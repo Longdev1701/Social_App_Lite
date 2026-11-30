@@ -746,20 +746,28 @@ fn tooltip_for_action(action: SidebarAction, state: &NativeUiSnapshot, drawer_op
                 "Đang ngủ tiết kiệm RAM • Bấm để đánh thức • Chuột phải để đóng (0 MB)"
             } else {
                 match app {
-                    AppId::Zalo | AppId::Messenger => {
+                    AppId::Zalo => {
                         "Đang giữ đoạn chat & thông báo • Chuột phải để đóng (0 MB)"
+                    }
+                    AppId::Messenger => {
+                        "Chỉ nhắn tin chữ • Realtime RAM thấp • Chuột phải để đóng (0 MB)"
                     }
                     AppId::YouTube => {
                         "Đang mở • Tự giữ khi phát nhạc • Chuột phải để đóng (0 MB)"
                     }
                     AppId::Facebook => {
-                        "Đang mở • Tự ngủ sau 2p, tự đóng sau 5p • Chuột phải để đóng (0 MB)"
+                        "Đang mở • Tự ngủ sau 2p, giữ nguyên feed • Chuột phải để đóng (0 MB)"
                     }
                 }
             };
             format!("{} (Ctrl+{}) • {}", app.name(), shortcut, status)
         }
-        SidebarAction::Reload => "Tải lại tab hiện tại (F5)".to_string(),
+        SidebarAction::Reload => match state.active {
+            Some(AppId::YouTube) => "Tải lại YouTube để lấy nội dung mới (F5)".to_string(),
+            Some(AppId::Facebook) => "Tải lại Facebook để lấy bảng tin mới (F5)".to_string(),
+            Some(app) => format!("Tải lại {} (F5)", app.name()),
+            None => "Mở một ứng dụng rồi bấm để tải lại (F5)".to_string(),
+        },
         SidebarAction::Mute => {
             if state.active_muted {
                 "Đang tắt tiếng tab hiện tại • Bấm để bật lại".to_string()
@@ -2376,16 +2384,16 @@ unsafe fn paint_welcome(
             }
             AppId::Messenger => {
                 if loaded {
-                    "Đang chạy ngầm • Dùng chung phiên Facebook"
+                    "Chỉ nhắn tin chữ • Đã tắt call/video/GIF/Stories"
                 } else {
-                    "Dùng chung đăng nhập Facebook • Giữ đoạn chat"
+                    "Chat chữ realtime • Không nạp call/video/GIF/Stories"
                 }
             }
             AppId::Facebook => {
                 if loaded {
-                    "Đang mở • Chặn bài tài trợ • Tự ngủ 2p / tự đóng 5p"
+                    "Đang mở • Chặn bài tài trợ • Tự ngủ 2p, giữ nguyên feed"
                 } else {
-                    "Chặn bài tài trợ • Tự ngủ 2p & tự đóng 5p"
+                    "Chặn bài tài trợ • Tự ngủ 2p, giữ nguyên feed"
                 }
             }
         };

@@ -24,8 +24,8 @@ Từ bản **`v2.0.0`**, dự án cung cấp **2 file `.exe` độc lập** trê
   - **Khởi chạy 0/4 tab (Smart On-Demand):** Lúc mới mở app **chưa nạp sẵn bất kỳ nền tảng hay tiến trình WebView2 nào** — chỉ có duy nhất 1 tiến trình `social-lite.exe` cực nhẹ. Bạn nhấn vào nền tảng nào thì chỉ đúng nền tảng đó mới khởi chạy!
 - **Vòng đời tab thông minh theo từng loại nền tảng:**
   - **YouTube:** Chưa nhấn = `0 MB`. Tự nhận diện âm thanh qua COM (`IsDocumentPlayingAudio`) — **tuyệt đối không ngắt nhạc nền** khi bạn chuyển qua Facebook/Zalo hay ẩn cửa sổ xuống khay hệ thống (có công tắc bật/tắt nhạc nền ở khay hệ thống). Khi đã dừng nhạc và rời tab: tự ngủ (`TrySuspend`) sau **2 phút**, tự đóng hẳn về **0 MB** sau **5 phút** kèm lưu lại URL video đang xem.
-  - **Zalo & Messenger:** Chưa nhấn = `0 MB`. Một khi bạn đã chủ động bật lên sẽ **giữ nguyên đúng đoạn chat đang mở** & giữ kết nối nhận thông báo tin nhắn mới khi bạn chuyển qua tab khác (chỉ hạ `MemoryUsageLevel::Low` cho nhẹ RAM). Muốn xả hẳn về `0 MB` chỉ cần **chuột phải vào icon** trên Sidebar.
-  - **Facebook:** Chưa nhấn = `0 MB`. Tự tạm dừng video/Reels ngay khi rời tab hoặc ẩn cửa sổ; tự ngủ sau **2 phút** và tự đóng hẳn về **0 MB** sau **5 phút** không dùng kèm lưu lại URL trang đang xem.
+  - **Zalo & Messenger:** Chưa nhấn = `0 MB`. Một khi bạn đã chủ động bật lên sẽ **giữ nguyên đúng đoạn chat đang mở** & giữ kết nối nhận thông báo tin nhắn mới khi bạn chuyển qua tab khác. Messenger chạy chế độ **text-only**: bỏ call, camera/mic, video, Stories/Reels, Meta AI, sticker/GIF và media autoplay; chỉ giữ chat chữ realtime với `MemoryUsageLevel::Low`. Zalo hạ về mức này khi chạy nền. Muốn xả hẳn về `0 MB` chỉ cần **chuột phải vào icon** trên Sidebar.
+  - **Facebook:** Chưa nhấn = `0 MB`. Tự tạm dừng video/Reels ngay khi rời tab hoặc ẩn cửa sổ; tự ngủ sau **2 phút** để giảm RAM nhưng giữ nguyên feed, vị trí cuộn và phiên đăng nhập. Muốn giải phóng hoàn toàn về **0 MB**, chuột phải icon tab hoặc chọn **Đóng hết tab đang ẩn** ở khay hệ thống.
   - **Dọn ổ đĩa an toàn 1 click:** Nhấn nút thùng rác trên Sidebar để dọn ngay cache tạm & rác trình duyệt (`--clean-safe`), **giữ nguyên đăng nhập, lịch sử Zalo & khóa mã hóa đầu cuối Messenger**, không hiện hộp thoại hỏi rườm rà.
 - **Chặn quảng cáo & tracker gốc tích hợp sẵn (Native AdBlock Engine):**
   - Chặn ngay từ tầng mạng WebView2 COM (`WebResourceRequested` lọc mục tiêu, không gây trễ ảnh/video) các tên miền quảng cáo & telemetry (`doubleclick`, `googlesyndication`, `youtube/pagead`, `facebook/tr`, `facebook/ajax/bz`, `adtima`, `admicro`, `criteo`, `taboola`...).
@@ -33,7 +33,7 @@ Từ bản **`v2.0.0`**, dự án cung cấp **2 file `.exe` độc lập** trê
   - **Facebook & Messenger:** Tự động phát hiện và ẩn bài viết **Được tài trợ / Sponsored** + quảng cáo cột phải, đồng thời **ngắt ngay `<video>` decoder của bài quảng cáo** để giảm mạnh RAM & CPU khi cuộn newsfeed.
   - **Zalo:** Chặn mạng quảng cáo/log (`ads.zalo.me`, `adtima.vn`, `admicro.vn`) & ẩn banner tải app. Có nút **Khiên (`🛡️`)** ngay trên Sidebar và menu khay hệ thống để bật/tắt 1 click và xem số quảng cáo đã chặn.
 - **Tương thích thay đổi mới của Meta & YouTube:**
-  - Messenger trỏ thẳng tới `facebook.com/messages/t/` và dùng chung `WebContext` với Facebook → **đăng nhập 1 lần ăn cả Facebook lẫn Messenger**, bảo toàn khóa mã hóa đầu cuối (E2EE) trong chế độ dọn an toàn.
+  - Messenger dùng giao diện riêng `messenger.com`; Facebook chỉ được dùng cho luồng đăng nhập SSO khi Meta yêu cầu. Hai tab dùng chung `WebContext` để giữ phiên và bảo toàn khóa mã hóa đầu cuối (E2EE) trong chế độ dọn an toàn.
   - Hỗ trợ **Fullscreen toàn màn hình thật** cho YouTube/Facebook (tự ẩn Native Sidebar và thanh tiêu đề Windows khi xem toàn màn hình), cấp quyền Micro/Camera cho cuộc gọi Zalo & Messenger, chặn link chuyển hướng ngoài (`l.facebook.com`, `youtube.com/redirect`) mở bằng trình duyệt mặc định.
 
 ### 2. Zalo Lite (`zalo-lite.exe`) — Giữ nguyên bản cũ & nâng cấp tốc độ load ảnh + AdBlock
@@ -92,9 +92,11 @@ cargo build --release --workspace
 | `Alt + Z` | Zalo Lite | Mở / Ẩn nhanh cửa sổ Zalo Lite |
 | `Alt + X` | Social Lite | Mở / Ẩn nhanh cửa sổ Social Lite |
 | `Ctrl + 1 / 2 / 3 / 4` | Social Lite | Mở / chuyển nhanh giữa Zalo / YouTube / Messenger / Facebook |
+| `Ctrl + Shift + M` | Social Lite | Mở Messenger ở chế độ cửa sổ chat gọn nhẹ; dùng lại tab hiện tại, không tải lại cuộc trò chuyện |
 | Logo quạt góc trên Sidebar | Social Lite | Đóng / mở ngăn kéo danh sách 4 ứng dụng |
 | Chuột phải tab trên Sidebar | Social Lite | Đóng hoàn toàn tab đó về 0 MB RAM ngay lập tức |
 | Nút `🛡️` trên Sidebar | Social Lite | Bật / tắt nhanh chặn quảng cáo & xem số quảng cáo đã chặn |
+| Nút `⟳` trên Sidebar hoặc `F5` | Social Lite | Tải lại tab hiện tại; với YouTube/Facebook sẽ lấy nội dung mới |
 | Nút `🌙` / `RAM` trên Sidebar | Social Lite | Cho các tab đang ẩn đi ngủ & giải phóng RAM ngay |
 | Nút `🗑️` trên Sidebar | Social Lite | Dọn an toàn dung lượng ổ đĩa 1 click (giữ nguyên đăng nhập & chat) |
 | Bấm nút đóng (`X`) | Cả 2 bản | Ẩn xuống khay hệ thống & tối ưu RAM (giữ nhạc nền YouTube nếu bật) |
@@ -151,7 +153,7 @@ Zalo_lite_save_ram/
 - **`v2.0.0`**:
   - Chuyển sang Cargo Workspace, ra mắt bản All-in-One **`social-lite.exe`** (Zalo + YouTube + Messenger + Facebook) độc lập hoàn toàn với `zalo-lite.exe`.
   - **Native Win32 + GDI+ Sidebar & Màn hình chào:** Loại bỏ tiến trình `WebView2: about:blank` (~22 MB), mở app ở trạng thái **0/4 tab (0 MB WebView2)** và chỉ nạp nền tảng khi người dùng nhấn vào.
-  - **Vòng đời tab Smart On-Demand:** Bảo vệ nhạc nền YouTube (`IsDocumentPlayingAudio`), giữ nguyên đoạn chat & thông báo Zalo/Messenger khi đã bật, tự ngủ sau 2 phút & tự hủy về 0 MB sau 5 phút kèm lưu URL cho Facebook và YouTube đã dừng nhạc, dọn ổ đĩa an toàn 1 click không hộp thoại.
+  - **Vòng đời tab Smart On-Demand:** Bảo vệ nhạc nền YouTube (`IsDocumentPlayingAudio`), giữ nguyên đoạn chat & thông báo Zalo/Messenger khi đã bật; Facebook tự ngủ sau 2 phút để giảm RAM nhưng không tải lại toàn bộ trang khi quay lại. YouTube đã dừng nhạc tự hủy về 0 MB sau 5 phút; các tab khác có thể đóng thủ công, dọn ổ đĩa an toàn 1 click không hộp thoại.
   - **Chặn quảng cáo gốc (Native AdBlock Engine):** Chặn quảng cáo tầng mạng WebView2 + lọc quảng cáo YouTube, bài tài trợ Facebook/Messenger, banner Zalo kèm nút Khiên bật/tắt 1 click.
   - **Tối ưu Zalo Lite & độ ổn định:** Nâng tốc độ tải ảnh Zalo (cache 40 MB, giữ cache giữa các lần mở, chỉ xả RAM khi ẩn), chống re-entrancy khi đổi tab nhanh và vá triệt để lỗi crash khi thu nhỏ cửa sổ xuống taskbar.
 - **`v1.2.1`**: Hoàn thiện tài liệu hướng dẫn cập nhật tự động & xác minh tự nâng cấp từ `v1.2.0`.
@@ -163,7 +165,7 @@ Zalo_lite_save_ram/
 
 ## 🔒 Quyền riêng tư & Dữ liệu
 
-- Ứng dụng chỉ tải trực tiếp các trang web chính thức (`chat.zalo.me`, `youtube.com`, `facebook.com`, `facebook.com/messages`) thông qua Microsoft Edge WebView2.
+- Ứng dụng chỉ tải trực tiếp các trang web chính thức (`chat.zalo.me`, `youtube.com`, `messenger.com`, `facebook.com`) thông qua Microsoft Edge WebView2.
 - Dữ liệu phiên đăng nhập và cache lưu hoàn toàn cục bộ tại `%LOCALAPPDATA%\ZaloLite\UserData` và `%LOCALAPPDATA%\SocialLite\UserData`, không gửi bất kỳ dữ liệu nào về máy chủ bên thứ ba.
 - Mã nguồn công khai 100%, biên dịch tự động minh bạch bằng GitHub Actions kèm `SHA256SUMS.txt` để đối chiếu toàn vẹn (nếu Windows SmartScreen hiện cảnh báo cho bản mới chưa ký số, chọn **More info → Run anyway** sau khi kiểm tra SHA-256).
 

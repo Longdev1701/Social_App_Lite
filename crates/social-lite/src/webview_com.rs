@@ -6,6 +6,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
     COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
     COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    COREWEBVIEW2_PERMISSION_STATE_DENY,
 };
 use webview2_com::{
     take_pwstr, ContainsFullScreenElementChangedEventHandler,
@@ -64,7 +65,8 @@ pub fn attach_com_handlers(
         )
     };
 
-    // 3. Trusted permission handler (Microphone/Camera for Zalo & Messenger calls, Notifications, Clipboard)
+    // 3. Trusted permission handler. Text-only Messenger explicitly rejects Camera/Microphone
+    // so WebRTC call media cannot allocate decoders or capture devices in the background.
     let mut perm_token = EventRegistrationToken::default();
     let _ = unsafe {
         core.add_PermissionRequested(
@@ -78,14 +80,20 @@ pub fn attach_com_handlers(
                     if let Some(host) = extract_url_host(&uri) {
                         if host_matches_any(&host, TRUSTED_PERMISSION_DOMAINS) {
                             let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
-                            if args.PermissionKind(&mut kind).is_ok()
-                                && (kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
+                            if args.PermissionKind(&mut kind).is_ok() {
+                                if app == AppId::Messenger
+                                    && (kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
+                                        || kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA)
+                                {
+                                    let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                                } else if kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
                                     || kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA
                                     || kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS
                                     || kind == COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ
-                                    || kind == COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY)
-                            {
-                                let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+                                    || kind == COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY
+                                {
+                                    let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+                                }
                             }
                         }
                     }
@@ -136,6 +144,16 @@ pub fn current_url(webview: &WebView) -> Option<String> {
         }
     }
     None
+}
+
+/// Reloads the top-level document through WebView2 rather than page JavaScript.
+/// This remains reliable for sites that replace or restrict `window.location` and preserves the
+/// normal browser reload semantics (including HTTP cache handling and navigation events).
+pub fn reload(webview: &WebView) {
+    let controller = webview.controller();
+    if let Ok(core) = unsafe { controller.CoreWebView2() } {
+        let _ = unsafe { core.Reload() };
+    }
 }
 
 /// Synchronizes live JS cosmetic adblock state without forcing a page reload.

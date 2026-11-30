@@ -38,7 +38,7 @@ use wry::{
 
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, RegisterHotKey, SetFocus, UnregisterHotKey, MOD_ALT, VK_CONTROL, VK_F5,
+    GetKeyState, RegisterHotKey, SetFocus, UnregisterHotKey, MOD_ALT, VK_CONTROL, VK_F5, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallWindowProcW, CreatePopupMenu, DestroyMenu, GetClientRect, GetCursorPos,
@@ -57,6 +57,7 @@ pub enum UserEvent {
     UnloadTab(AppId),
     UnloadAllInactive,
     ReloadActiveTab,
+    ToggleMessengerCompact,
     ToggleActiveMute,
     ToggleGlobalMute,
     ToggleAdBlock,
@@ -110,6 +111,7 @@ const IDM_RELOAD: usize = 3011;
 const IDM_UPDATE: usize = 3012;
 const IDM_STARTUP: usize = 3013;
 const IDM_EXIT: usize = 3014;
+const IDM_MESSENGER_COMPACT: usize = 3017;
 
 static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -119,6 +121,7 @@ static IS_WINDOW_VISIBLE: AtomicBool = AtomicBool::new(true);
 static IS_UPDATING: AtomicBool = AtomicBool::new(false);
 static YT_BG_AUDIO_ENABLED: AtomicBool = AtomicBool::new(true);
 static GLOBAL_MUTED: AtomicBool = AtomicBool::new(false);
+static MESSENGER_COMPACT_MODE: AtomicBool = AtomicBool::new(false);
 static IS_SPAWNING_WEBVIEW: AtomicBool = AtomicBool::new(false);
 static PENDING_TAB_SWITCH: AtomicU8 = AtomicU8::new(u8::MAX);
 static EVENT_PROXY: OnceLock<EventLoopProxy<UserEvent>> = OnceLock::new();
@@ -141,9 +144,12 @@ pub fn request_tab_switch(target: AppId) {
 /// Exact Chromium args shared identically across every lazy-loaded child WebView.
 /// Passing the exact same arguments to all WebViews sharing one `WebContext` prevents WebView2
 /// environment-mismatch errors (`0x8007139F`).
+///
+/// Do not set `--renderer-process-limit` here.  Social Lite can keep four independent
+/// platforms alive, and an artificial limit below that count lets Chromium recycle a hidden
+/// renderer.  That looked like a full Facebook reload when the user returned to its tab.
 fn shared_browser_args() -> String {
     [
-        "--renderer-process-limit=3",
         "--disk-cache-size=62914560",
         "--media-cache-size=41943040",
         "--disable-background-networking",
@@ -244,6 +250,8 @@ struct HubState {
     tabs: [TabState; AppId::COUNT],
     active: Option<AppId>,
     fullscreen: bool,
+    messenger_compact: bool,
+    messenger_normal_size: Option<(f64, f64)>,
     last_ram_mb: f64,
 }
 
@@ -259,6 +267,8 @@ impl HubState {
             // Strict On-Demand startup: 0/4 platforms loaded until the user clicks one!
             active: None,
             fullscreen: false,
+            messenger_compact: false,
+            messenger_normal_size: None,
             last_ram_mb: 0.0,
         }
     }
@@ -355,6 +365,35 @@ impl HubState {
     }
 }
 
+const MESSENGER_COMPACT_WIDTH: f64 = 560.0;
+const MESSENGER_COMPACT_HEIGHT: f64 = 700.0;
+
+/// Messenger remains network-active for fast personal-message notifications, but it can still
+/// ask WebView2 to discard caches and reclaim memory while its chat UI is visible. Other active
+/// platforms retain the normal target for media playback and feed scrolling.
+fn active_memory_usage_level(app: AppId) -> MemoryUsageLevel {
+    match app {
+        AppId::Messenger => MemoryUsageLevel::Low,
+        AppId::Zalo | AppId::YouTube | AppId::Facebook => MemoryUsageLevel::Normal,
+    }
+}
+
+/// Restores the regular Social Lite window when compact Messenger mode is left.
+/// The compact mode changes only the native window bounds: it reuses the same Messenger WebView,
+/// session and renderer, so entering or exiting it never reloads a conversation.
+fn leave_messenger_compact(window: &Window, state: &mut HubState) {
+    if !state.messenger_compact {
+        return;
+    }
+    let (width, height) = state
+        .messenger_normal_size
+        .take()
+        .unwrap_or((1280.0, 820.0));
+    window.set_inner_size(LogicalSize::new(width, height));
+    state.messenger_compact = false;
+    MESSENGER_COMPACT_MODE.store(false, Ordering::Relaxed);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_app_webview(
     window: &Window,
@@ -442,6 +481,9 @@ fn handle_ipc_message(body: &str, proxy: &EventLoopProxy<UserEvent>) {
             "disk_clean" => {
                 let _ = proxy.send_event(UserEvent::CleanDiskStorage);
             }
+            "messenger_compact" => {
+                let _ = proxy.send_event(UserEvent::ToggleMessengerCompact);
+            }
             _ => {}
         }
     }
@@ -467,6 +509,7 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
     let tab_zalo_str = to_wide("Mở Zalo (Ctrl + 1)");
     let tab_yt_str = to_wide("Mở YouTube (Ctrl + 2)");
     let tab_msg_str = to_wide("Mở Messenger (Ctrl + 3)");
+    let compact_msg_str = to_wide("Messenger gọn nhẹ (Ctrl + Shift + M)");
     let tab_fb_str = to_wide("Mở Facebook (Ctrl + 4)");
     let yt_bg_str = to_wide("Cho phép YouTube phát nhạc nền khi ẩn");
     let global_mute_str = to_wide("Tắt tiếng toàn bộ ứng dụng");
@@ -505,6 +548,19 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
     AppendMenuW(hmenu, MF_STRING, IDM_TAB_YT, tab_yt_str.as_ptr());
     AppendMenuW(hmenu, MF_STRING, IDM_TAB_MSG, tab_msg_str.as_ptr());
     AppendMenuW(hmenu, MF_STRING, IDM_TAB_FB, tab_fb_str.as_ptr());
+    AppendMenuW(hmenu, MF_SEPARATOR, 0, null());
+
+    let compact_flags = if MESSENGER_COMPACT_MODE.load(Ordering::Relaxed) {
+        MF_STRING | MF_CHECKED
+    } else {
+        MF_STRING | MF_UNCHECKED
+    };
+    AppendMenuW(
+        hmenu,
+        compact_flags,
+        IDM_MESSENGER_COMPACT,
+        compact_msg_str.as_ptr(),
+    );
     AppendMenuW(hmenu, MF_SEPARATOR, 0, null());
 
     let yt_bg_flags = if YT_BG_AUDIO_ENABLED.load(Ordering::Relaxed) {
@@ -585,6 +641,9 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
                 let _ = proxy.send_event(UserEvent::ShowWindow);
                 request_tab_switch(AppId::Facebook);
             }
+            IDM_MESSENGER_COMPACT => {
+                let _ = proxy.send_event(UserEvent::ToggleMessengerCompact);
+            }
             IDM_YT_BG_AUDIO => {
                 let _ = proxy.send_event(UserEvent::ToggleYouTubeBgAudio);
             }
@@ -639,6 +698,12 @@ unsafe extern "system" fn subclass_wndproc(
     if msg == WM_KEYDOWN {
         let vk = wparam as u32;
         if GetKeyState(VK_CONTROL as i32) < 0 {
+            if GetKeyState(VK_SHIFT as i32) < 0 && vk == 'M' as u32 {
+                if let Some(proxy) = EVENT_PROXY.get() {
+                    let _ = proxy.send_event(UserEvent::ToggleMessengerCompact);
+                    return 0;
+                }
+            }
             let app = match vk {
                 0x31 => Some(AppId::Zalo),
                 0x32 => Some(AppId::YouTube),
@@ -751,7 +816,7 @@ fn show_window_gracefully(
         if let Some(ref wv) = state.tabs[active_idx].webview {
             webview_com::resume(wv);
             state.tabs[active_idx].suspended = false;
-            let _ = wv.set_memory_usage_level(MemoryUsageLevel::Normal);
+            let _ = wv.set_memory_usage_level(active_memory_usage_level(active_app));
         }
     }
 
@@ -1010,6 +1075,12 @@ fn main() {
                         window.set_fullscreen(None);
                     }
 
+                    // Compact mode is intentionally scoped to Messenger. Restoring the normal
+                    // size before another app is shown keeps Facebook/YouTube layouts spacious.
+                    if state.messenger_compact && target != AppId::Messenger {
+                        leave_messenger_compact(&window, &mut state);
+                    }
+
                     if let Some(prev) = state.active {
                         if prev != target {
                             let prev_tab = &mut state.tabs[prev.index()];
@@ -1071,7 +1142,7 @@ fn main() {
                         if let Some(ref wv) = state.tabs[idx].webview {
                             webview_com::resume(wv);
                             state.tabs[idx].suspended = false;
-                            let _ = wv.set_memory_usage_level(MemoryUsageLevel::Normal);
+                            let _ = wv.set_memory_usage_level(active_memory_usage_level(target));
                         }
                     }
 
@@ -1102,6 +1173,12 @@ fn main() {
                         return;
                     }
 
+                    // Do not leave the hub in a narrow Messenger-only layout after the user
+                    // explicitly closes Messenger to free its WebView.
+                    if target == AppId::Messenger && state.messenger_compact {
+                        leave_messenger_compact(&window, &mut state);
+                    }
+
                     if state.fullscreen && state.active == Some(target) {
                         state.fullscreen = false;
                         window.set_fullscreen(None);
@@ -1123,7 +1200,7 @@ fn main() {
                             if let Some(ref wv) = state.tabs[next_idx].webview {
                                 webview_com::resume(wv);
                                 state.tabs[next_idx].suspended = false;
-                                let _ = wv.set_memory_usage_level(MemoryUsageLevel::Normal);
+                                let _ = wv.set_memory_usage_level(active_memory_usage_level(next_app));
                             }
                         }
                     }
@@ -1207,9 +1284,37 @@ fn main() {
                         if let Some(ref wv) = state.tabs[active_app.index()].webview {
                             webview_com::resume(wv);
                             state.tabs[active_app.index()].suspended = false;
-                            let _ = wv.evaluate_script("window.location.reload();");
+                            webview_com::reload(wv);
                         }
                     }
+                }
+                UserEvent::ToggleMessengerCompact => {
+                    // Selecting the tray command from another tab first opens Messenger. Queueing
+                    // the same event lets the normal switch lifecycle finish before resizing.
+                    if state.active != Some(AppId::Messenger) {
+                        let _ = proxy.send_event(UserEvent::SwitchTab(AppId::Messenger));
+                        let _ = proxy.send_event(UserEvent::ToggleMessengerCompact);
+                        return;
+                    }
+
+                    if state.messenger_compact {
+                        leave_messenger_compact(&window, &mut state);
+                    } else {
+                        let current = window.inner_size();
+                        let scale = window.scale_factor();
+                        state.messenger_normal_size = Some((
+                            current.width as f64 / scale,
+                            current.height as f64 / scale,
+                        ));
+                        window.set_inner_size(LogicalSize::new(
+                            MESSENGER_COMPACT_WIDTH,
+                            MESSENGER_COMPACT_HEIGHT,
+                        ));
+                        state.messenger_compact = true;
+                        MESSENGER_COMPACT_MODE.store(true, Ordering::Relaxed);
+                    }
+                    state.apply_layout(&window, hwnd, &chrome);
+                    state.sync_chrome(&window, &chrome);
                 }
                 UserEvent::ToggleActiveMute => {
                     if let Some(active_app) = state.active {
@@ -1516,9 +1621,10 @@ fn main() {
                     let window_visible = IS_WINDOW_VISIBLE.load(Ordering::Relaxed);
                     let mut any_auto_unloaded = false;
 
-                    // Smart 2-tier lifecycle for heavy tabs (Facebook & paused YouTube):
-                    // - Tier 1 (2 min inactive): TrySuspend() freezes JS/timers
-                    // - Tier 2 (5 min inactive): Drop WebView completely to 0 MB (saving last_url!)
+                    // Smart lifecycle for heavy tabs (Facebook & paused YouTube):
+                    // - Tier 1 (2 min inactive): TrySuspend() freezes JS/timers and preserves DOM
+                    // - Facebook is only dropped by an explicit close / "Đóng tab ẩn" so return
+                    //   preserves its feed. Paused YouTube still auto-unloads after 5 minutes.
                     // - Zalo & Messenger: stay awake once clicked to preserve active chat & notifications
                     // - YouTube playing audio: NEVER suspended and NEVER unloaded!
                     for app in AppId::ALL {
@@ -1682,5 +1788,17 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_messenger_uses_low_memory_target_while_active() {
+        assert!(matches!(
+            active_memory_usage_level(AppId::Messenger),
+            MemoryUsageLevel::Low
+        ));
+        assert!(matches!(
+            active_memory_usage_level(AppId::Facebook),
+            MemoryUsageLevel::Normal
+        ));
     }
 }
