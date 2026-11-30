@@ -14,7 +14,7 @@ use webview2_com::{
     IsDocumentPlayingAudioChangedEventHandler, PermissionRequestedEventHandler,
     TrySuspendCompletedHandler,
 };
-use windows::core::{Interface, HSTRING, PWSTR};
+use windows::core::{Interface, PWSTR};
 use windows::Win32::Foundation::BOOL;
 use windows::Win32::System::WinRT::EventRegistrationToken;
 use wry::{WebView, WebViewExtWindows};
@@ -44,6 +44,19 @@ pub fn attach_com_handlers(
 
     // 0. Lean WebView2 COM settings & profile (SmartScreen off, Autofill/Password off, HostObjects off, Tracking Prevention)
     core_webview::apply_lean_settings(&core, tracking);
+
+    // 0b. Strip wry's non-configurable `window.ipc` global before registering our init scripts
+    //     or navigating (fixes Google Sheets Homescreen `SyntaxError: Identifier 'ipc' has already been declared`).
+    core_webview::strip_wry_ipc_global(&core);
+    for script in app.init_scripts() {
+        core_webview::add_init_script(&core, script);
+    }
+    if !adblock::is_adblock_enabled() {
+        core_webview::add_init_script(
+            &core,
+            "if (window.__slSetAdBlock) window.__slSetAdBlock(false);",
+        );
+    }
 
     // 1. Native network-level AdBlock (only on ad-bearing platforms; skips Google Sheets/Gemini/Telegram)
     if app.uses_network_adblock() {
@@ -146,13 +159,13 @@ pub fn current_url(webview: &WebView) -> Option<String> {
     None
 }
 
-/// Navigates an existing WebView2 instance in-place via COM `Navigate()` (used for Google Sheets
-/// spreadsheet links that otherwise call `window.open(..., "_blank")`).
+/// Navigates an existing WebView2 instance in-place via COM `Navigate()` (used both for initial
+/// load after stripping `wry`'s `window.ipc` script and for Google Sheets spreadsheet links that
+/// otherwise call `window.open(..., "_blank")`).
 pub fn navigate(webview: &WebView, url: &str) {
     let controller = webview.controller();
     if let Ok(core) = unsafe { controller.CoreWebView2() } {
-        let wide = HSTRING::from(url);
-        let _ = unsafe { core.Navigate(&wide) };
+        core_webview::navigate(&core, url);
     }
 }
 

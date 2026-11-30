@@ -389,23 +389,16 @@ fn spawn_app_webview(
     let ipc_proxy = proxy.clone();
     let nav_proxy = proxy.clone();
 
-    let mut builder = WebViewBuilder::with_web_context(web_context)
-        .with_url(url)
+    // Build without `.with_url()` or `.with_initialization_script()` so `attach_com_handlers()`
+    // can apply lean settings, strip `wry`'s non-configurable `window.ipc` global (which collides
+    // with Google Sheets' Closure-minified `ipc` class), register our scoped init scripts, and
+    // attach network AdBlock BEFORE the very first byte of `url` is navigated.
+    let wv = WebViewBuilder::with_web_context(web_context)
         .with_bounds(content_rect)
         .with_visible(visible)
         .with_autoplay(true)
         .with_clipboard(true)
-        .with_additional_browser_args(browser_args);
-
-    for script in app.init_scripts() {
-        builder = builder.with_initialization_script(script);
-    }
-    if !adblock::is_adblock_enabled() {
-        builder = builder
-            .with_initialization_script("if (window.__slSetAdBlock) window.__slSetAdBlock(false);");
-    }
-
-    let wv = builder
+        .with_additional_browser_args(browser_args)
         .with_ipc_handler(move |req| {
             handle_ipc_message(req.body(), &ipc_proxy);
         })
@@ -432,6 +425,7 @@ fn spawn_app_webview(
     if GLOBAL_MUTED.load(Ordering::Relaxed) {
         webview_com::set_muted(&wv, true);
     }
+    webview_com::navigate(&wv, url);
     Ok(wv)
 }
 

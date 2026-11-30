@@ -407,6 +407,13 @@ const SHARED_CONTENT_SCRIPT: &str = r#"
     if (window.__slInitialized) return;
     window.__slInitialized = true;
 
+    // Bind native WebView2 bridge at document-start instead of relying on `window.ipc`
+    // (which we strip because wry's non-configurable `window.ipc` collides with Google Sheets'
+    // Closure-minified top-level `ipc` identifier).
+    var postMsg = (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function')
+        ? window.chrome.webview.postMessage.bind(window.chrome.webview)
+        : null;
+
     window.__slPauseAllMedia = function() {
         try {
             document.querySelectorAll('video, audio').forEach(function(m) {
@@ -419,8 +426,8 @@ const SHARED_CONTENT_SCRIPT: &str = r#"
         if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && !e.repeat) {
             if (e.key >= '1' && e.key <= '8' && e.key.length === 1) {
                 e.preventDefault();
-                if (window.ipc && window.ipc.postMessage) {
-                    window.ipc.postMessage('switch:' + e.key);
+                if (postMsg) {
+                    postMsg('switch:' + e.key);
                 }
             }
         }
@@ -567,5 +574,17 @@ mod tests {
                 "Missing {required} from TRUSTED_PERMISSION_DOMAINS"
             );
         }
+    }
+
+    #[test]
+    fn test_shared_content_script_uses_native_webview_bridge_without_window_ipc() {
+        assert!(
+            SHARED_CONTENT_SCRIPT.contains("window.chrome.webview.postMessage"),
+            "SHARED_CONTENT_SCRIPT must use native WebView2 postMessage bridge"
+        );
+        assert!(
+            !SHARED_CONTENT_SCRIPT.contains("window.ipc."),
+            "SHARED_CONTENT_SCRIPT must never depend on stripped window.ipc global"
+        );
     }
 }

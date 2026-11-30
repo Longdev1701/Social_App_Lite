@@ -473,10 +473,11 @@ fn main() {
     let browser_args = build_browser_args(BrowserArgsProfile::ZaloLite, &app_config);
     let tracking_level = app_config.tracking_prevention;
 
+    // Build without `.with_url()` or `.with_initialization_script()` so we can apply lean COM
+    // settings, strip `wry`'s non-configurable `window.ipc` global, register Zalo AdBlock, and
+    // attach network AdBlock BEFORE the initial navigation begins.
     let webview = match WebViewBuilder::with_web_context(&mut web_context)
-        .with_url("https://chat.zalo.me/")
         .with_additional_browser_args(&browser_args)
-        .with_initialization_script(adblock::ZALO_ADBLOCK_SCRIPT)
         .with_clipboard(true)
         .with_new_window_req_handler(|url: String| {
             if is_zalo_or_internal_url(&url) {
@@ -519,7 +520,10 @@ fn main() {
         Ok(wv) => {
             if let Ok(core) = unsafe { wv.controller().CoreWebView2() } {
                 core_webview::apply_lean_settings(&core, tracking_level);
+                core_webview::strip_wry_ipc_global(&core);
+                core_webview::add_init_script(&core, adblock::ZALO_ADBLOCK_SCRIPT);
                 adblock::attach_network_adblock(&core);
+                core_webview::navigate(&core, "https://chat.zalo.me/");
             }
             wv
         }
