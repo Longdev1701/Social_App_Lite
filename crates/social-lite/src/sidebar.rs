@@ -1,7 +1,7 @@
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -10,23 +10,26 @@ use tao::event_loop::EventLoopProxy;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, DeleteDC,
-    DeleteObject, DrawTextW, EndPaint, InvalidateRect, SelectObject, SetBkMode, SetTextColor,
-    CLEARTYPE_QUALITY, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_NOPREFIX,
-    DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_SWISS, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HDC,
-    HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
+    DeleteObject, DrawTextW, EndPaint, IntersectClipRect, InvalidateRect, RestoreDC, SaveDC,
+    SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_SWISS, FW_BOLD,
+    FW_NORMAL, FW_SEMIBOLD, HDC, HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
-    ColorAdjustTypeBitmap, ColorMatrix, ColorMatrixFlagsDefault, FillModeWinding, GdipAddPathArc,
-    GdipAddPathLine, GdipClosePathFigure, GdipCreateBitmapFromStream, GdipCreateFromHDC,
-    GdipCreateImageAttributes, GdipCreateLineBrushFromRect, GdipCreatePath, GdipCreatePen1,
-    GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen,
-    GdipDisposeImageAttributes, GdipDrawArc, GdipDrawImageRectRect, GdipDrawLine, GdipDrawLines,
-    GdipDrawPath, GdipFillEllipse, GdipFillPath, GdipFillRectangle, GdipResetWorldTransform,
-    GdipRotateWorldTransform, GdipSetImageAttributesColorMatrix, GdipSetInterpolationMode,
-    GdipSetPenEndCap, GdipSetPenLineJoin, GdipSetPenStartCap, GdipSetSmoothingMode,
-    GdipTranslateWorldTransform, GdiplusShutdown, GdiplusStartup, GdiplusStartupInput, GpBitmap, GpBrush, GpGraphics, GpImage, GpImageAttributes, GpPath, GpPen,
-    InterpolationModeHighQualityBicubic, LineCapRound, LineJoinRound, LinearGradientModeVertical,
-    MatrixOrderPrepend, PointF, RectF, SmoothingModeAntiAlias, UnitPixel, WrapModeTileFlipXY,
+    ColorAdjustTypeBitmap, ColorMatrix, ColorMatrixFlagsDefault, CombineModeIntersect,
+    CombineModeReplace, FillModeWinding, GdipAddPathArc, GdipAddPathLine, GdipClosePathFigure,
+    GdipCreateBitmapFromStream, GdipCreateFromHDC, GdipCreateImageAttributes,
+    GdipCreateLineBrushFromRect, GdipCreatePath, GdipCreatePen1, GdipCreateSolidFill,
+    GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDisposeImageAttributes,
+    GdipDrawArc, GdipDrawImageRectRect, GdipDrawLine, GdipDrawLines, GdipDrawPath, GdipFillEllipse,
+    GdipFillPath, GdipFillRectangle, GdipResetClip, GdipResetWorldTransform, GdipRestoreGraphics,
+    GdipRotateWorldTransform, GdipSaveGraphics, GdipSetClipPath, GdipSetClipRectI,
+    GdipSetImageAttributesColorMatrix, GdipSetInterpolationMode, GdipSetPenEndCap,
+    GdipSetPenLineJoin, GdipSetPenStartCap, GdipSetSmoothingMode, GdipTranslateWorldTransform,
+    GdiplusShutdown, GdiplusStartup, GdiplusStartupInput, GpBitmap, GpBrush, GpGraphics, GpImage,
+    GpImageAttributes, GpPath, GpPen, InterpolationModeHighQualityBicubic, LineCapRound,
+    LineJoinRound, LinearGradientModeVertical, MatrixOrderPrepend, PointF, RectF,
+    SmoothingModeAntiAlias, UnitPixel, WrapModeTileFlipXY,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
@@ -34,15 +37,17 @@ use windows_sys::Win32::UI::Controls::{
     TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSELEAVE,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_F5,
+    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_CONTROL, VK_F5, VK_MENU, VK_SHIFT,
 };
 use windows_sys::Win32::UI::Shell::SHCreateMemStream;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, KillTimer, LoadCursorW, MoveWindow,
     RegisterClassExW, SendMessageW, SetCursor, SetTimer, ShowWindow, SystemParametersInfoW,
     CS_HREDRAW, CS_VREDRAW, IDC_ARROW, IDC_HAND, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_SHOW,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    WM_CAPTURECHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_CHILD,
+    WS_CLIPSIBLINGS, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
 use crate::apps::AppId;
@@ -58,6 +63,10 @@ const ICON_ZALO_PNG: &[u8] = include_bytes!("../assets/zalo.png");
 const ICON_YOUTUBE_PNG: &[u8] = include_bytes!("../assets/youtube.png");
 const ICON_MESSENGER_PNG: &[u8] = include_bytes!("../assets/messenger.png");
 const ICON_FACEBOOK_PNG: &[u8] = include_bytes!("../assets/facebook.png");
+const ICON_TELEGRAM_PNG: &[u8] = include_bytes!("../assets/telegram.png");
+const ICON_INSTAGRAM_PNG: &[u8] = include_bytes!("../assets/instagram.png");
+const ICON_GEMINI_PNG: &[u8] = include_bytes!("../assets/gemini.png");
+const ICON_SHEETS_PNG: &[u8] = include_bytes!("../assets/sheets.png");
 const ICON_HUB_BLADES_PNG: &[u8] = include_bytes!("../assets/hub_blades.png");
 
 const ASSET_PIXEL_SIZE: f32 = 128.0;
@@ -347,7 +356,7 @@ impl WelcomeAnimState {
         if reduced_motion {
             return false;
         }
-        let max_ms = unfold_stagger_delay_ms(AppId::COUNT - 1) + UNFOLD_ITEM_DURATION_MS;
+        let max_ms = unfold_stagger_delay_ms(AppId::COUNT) + UNFOLD_ITEM_DURATION_MS;
         self.elapsed_ms() < max_ms
     }
 }
@@ -383,11 +392,15 @@ impl BrandBitmaps {
         let (yt, s1) = Self::load_from_bytes(ICON_YOUTUBE_PNG);
         let (msg, s2) = Self::load_from_bytes(ICON_MESSENGER_PNG);
         let (fb, s3) = Self::load_from_bytes(ICON_FACEBOOK_PNG);
-        let (hub, s4) = Self::load_from_bytes(ICON_HUB_BLADES_PNG);
+        let (tg, s4) = Self::load_from_bytes(ICON_TELEGRAM_PNG);
+        let (ig, s5) = Self::load_from_bytes(ICON_INSTAGRAM_PNG);
+        let (gem, s6) = Self::load_from_bytes(ICON_GEMINI_PNG);
+        let (sheets, s7) = Self::load_from_bytes(ICON_SHEETS_PNG);
+        let (hub, s8) = Self::load_from_bytes(ICON_HUB_BLADES_PNG);
         Self {
-            apps: [zalo, yt, msg, fb],
+            apps: [zalo, yt, msg, fb, tg, ig, gem, sheets],
             hub_blades: hub,
-            _streams: [s0, s1, s2, s3, s4],
+            _streams: [s0, s1, s2, s3, s4, s5, s6, s7, s8],
         }
     }
 
@@ -415,9 +428,11 @@ pub enum SidebarAction {
     AppLauncher,
     App(AppId),
     Reload,
+    OpenExternal,
     Mute,
     AdBlock,
     Sleep,
+    ThemeToggle,
     DiskClean,
     TrimRam,
 }
@@ -433,6 +448,21 @@ pub struct HitRect {
 impl HitRect {
     pub fn contains(self, px: i32, py: i32) -> bool {
         px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
+    }
+
+    pub fn intersect_vertical(self, min_y: i32, max_y: i32) -> Option<Self> {
+        let top = self.y.max(min_y);
+        let bottom = (self.y + self.h).min(max_y);
+        if bottom > top {
+            Some(Self {
+                x: self.x,
+                y: top,
+                w: self.w,
+                h: bottom - top,
+            })
+        } else {
+            None
+        }
     }
 
     fn to_win_rect(self) -> RECT {
@@ -452,9 +482,25 @@ pub struct SidebarItem {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub struct SidebarViewport {
+    pub top: i32,
+    pub bottom: i32,
+    pub content_h: i32,
+    pub max_scroll: i32,
+    pub scroll_y: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct SidebarLayout {
+    pub items: Vec<SidebarItem>,
+    pub apps_viewport: SidebarViewport,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct WelcomeCard {
     pub app: AppId,
     pub rect: HitRect,
+    pub vertical_layout: bool,
 }
 
 /// Snapshot of live Hub state painted by the Native Win32 Sidebar & Welcome Launcher.
@@ -470,6 +516,7 @@ pub struct NativeUiSnapshot {
     pub blocked_count: u64,
     pub ram_mb: f64,
     pub scale: f32,
+    pub light_theme: bool,
 }
 
 impl Default for NativeUiSnapshot {
@@ -485,6 +532,7 @@ impl Default for NativeUiSnapshot {
             blocked_count: 0,
             ram_mb: 0.0,
             scale: 1.0,
+            light_theme: false,
         }
     }
 }
@@ -529,8 +577,11 @@ pub struct NativeChrome {
 static UI_SNAPSHOT: OnceLock<Mutex<NativeUiSnapshot>> = OnceLock::new();
 static UI_PROXY: OnceLock<EventLoopProxy<UserEvent>> = OnceLock::new();
 static SIDEBAR_TOOLTIP_HWND: AtomicIsize = AtomicIsize::new(0);
+static SIDEBAR_SCROLL_Y: AtomicI32 = AtomicI32::new(0);
 static SIDEBAR_HOVER: Mutex<Option<SidebarAction>> = Mutex::new(None);
+static SIDEBAR_PRESSED: Mutex<Option<SidebarAction>> = Mutex::new(None);
 static WELCOME_HOVER: Mutex<Option<AppId>> = Mutex::new(None);
+static WELCOME_PRESSED: Mutex<Option<AppId>> = Mutex::new(None);
 static SIDEBAR_ANIM: OnceLock<Mutex<SidebarAnimState>> = OnceLock::new();
 static WELCOME_ANIM: OnceLock<Mutex<WelcomeAnimState>> = OnceLock::new();
 
@@ -569,79 +620,57 @@ fn app_accent_rgb(app: AppId) -> (u8, u8, u8) {
         AppId::YouTube => (255, 23, 68),
         AppId::Messenger => (157, 78, 221),
         AppId::Facebook => (24, 119, 242),
+        AppId::Telegram => (42, 171, 238),
+        AppId::Instagram => (225, 48, 108),
+        AppId::Gemini => (71, 150, 227),
+        AppId::Sheets => (15, 157, 88),
     }
 }
 
-/// Computes exact physical pixel rectangles for all sidebar items.
-/// When `drawer_open` is false, the 4 platform icons collapse cleanly under the top 4-blade hub icon.
-pub fn compute_sidebar_items(
+/// Computes exact physical pixel rectangles for all sidebar items plus the clipped scrollable
+/// viewport for the 8 platform icons.
+///
+/// Guarantees ZERO overlap between app icons and bottom utility buttons at any window height
+/// (down to 520px at 200% DPI): when the 8 icons exceed the available height, the app region
+/// smoothly scrolls via mouse wheel and clips cleanly above the utility divider.
+pub fn compute_sidebar_layout(
     width: i32,
     height: i32,
     scale: f32,
     drawer_open: bool,
-) -> Vec<SidebarItem> {
+    raw_scroll_y: i32,
+) -> SidebarLayout {
     let s = scale.clamp(0.75, 3.0);
-    let top_pad = (10.0 * s).round() as i32;
-    let bottom_pad = (8.0 * s).round() as i32;
+    let top_pad = (8.0 * s).round() as i32;
+    let bottom_pad = (6.0 * s).round() as i32;
 
     let hub_w = (38.0 * s).round() as i32;
     let hub_h = hub_w;
     let hub_x = (width - hub_w) / 2;
 
-    let tab_w = (38.0 * s).round() as i32;
-    let tab_h = tab_w;
-    let tab_x = (width - tab_w) / 2;
-    let tab_gap = (6.0 * s).round() as i32;
-    let apps_start_y = top_pad + hub_h + (8.0 * s).round() as i32;
-
-    let mut items = Vec::with_capacity(if drawer_open { 11 } else { 7 });
-    items.push(SidebarItem {
-        action: SidebarAction::AppLauncher,
-        rect: HitRect {
-            x: hub_x,
-            y: top_pad,
-            w: hub_w,
-            h: hub_h,
-        },
-    });
-
-    if drawer_open {
-        for (i, app) in AppId::ALL.into_iter().enumerate() {
-            let y = apps_start_y + (i as i32) * (tab_h + tab_gap);
-            items.push(SidebarItem {
-                action: SidebarAction::App(app),
-                rect: HitRect {
-                    x: tab_x,
-                    y,
-                    w: tab_w,
-                    h: tab_h,
-                },
-            });
-        }
-    }
-
     let ram_w = (46.0 * s).round() as i32;
-    let ram_h = (22.0 * s).round() as i32;
+    let ram_h = (20.0 * s).round() as i32;
     let ram_x = (width - ram_w) / 2;
+    let ram_y = (height - bottom_pad - ram_h).max(top_pad + hub_h + (16.0 * s).round() as i32);
 
     let util_w = (36.0 * s).round() as i32;
-    let util_h = (30.0 * s).round() as i32;
+    let util_h = (24.0 * s).round() as i32;
     let util_x = (width - util_w) / 2;
-    let util_gap = (4.0 * s).round() as i32;
-
-    let top_reserve = apps_start_y + 4 * (tab_h + tab_gap) + (8.0 * s).round() as i32;
-    let ram_y = (height - bottom_pad - ram_h).max(top_reserve);
+    let util_gap = (2.0 * s).round() as i32;
     let util_actions = [
         SidebarAction::DiskClean,
+        SidebarAction::ThemeToggle,
         SidebarAction::Sleep,
         SidebarAction::AdBlock,
         SidebarAction::Mute,
+        SidebarAction::OpenExternal,
         SidebarAction::Reload,
     ];
 
+    let mut util_items = Vec::with_capacity(util_actions.len());
     let mut y = ram_y - util_gap - util_h;
     for action in util_actions {
-        items.push(SidebarItem {
+        util_items.push(SidebarItem {
             action,
             rect: HitRect {
                 x: util_x,
@@ -653,6 +682,58 @@ pub fn compute_sidebar_items(
         y -= util_h + util_gap;
     }
 
+    let top_util_y = util_items.last().map(|it| it.rect.y).unwrap_or(ram_y);
+    let viewport_top = top_pad + hub_h + (6.0 * s).round() as i32;
+    let viewport_bottom = (top_util_y - (12.0 * s).round() as i32).max(viewport_top);
+    let viewport_h = (viewport_bottom - viewport_top).max(0);
+
+    let tab_w = (36.0 * s).round() as i32;
+    let tab_h = tab_w;
+    let tab_x = (width - tab_w) / 2;
+    let tab_gap = (5.0 * s).round() as i32;
+    let inner_pad = (3.0 * s).round() as i32;
+
+    let content_h = if drawer_open {
+        inner_pad * 2 + (AppId::COUNT as i32) * tab_h + ((AppId::COUNT as i32) - 1) * tab_gap
+    } else {
+        0
+    };
+    let max_scroll = (content_h - viewport_h).max(0);
+    let scroll_y = raw_scroll_y.clamp(0, max_scroll);
+
+    let mut items = Vec::with_capacity(if drawer_open {
+        AppId::COUNT + util_actions.len() + 2
+    } else {
+        util_actions.len() + 2
+    });
+
+    items.push(SidebarItem {
+        action: SidebarAction::AppLauncher,
+        rect: HitRect {
+            x: hub_x,
+            y: top_pad,
+            w: hub_w,
+            h: hub_h,
+        },
+    });
+
+    if drawer_open {
+        let apps_start_y = viewport_top + inner_pad - scroll_y;
+        for (i, app) in AppId::ALL.into_iter().enumerate() {
+            let item_y = apps_start_y + (i as i32) * (tab_h + tab_gap);
+            items.push(SidebarItem {
+                action: SidebarAction::App(app),
+                rect: HitRect {
+                    x: tab_x,
+                    y: item_y,
+                    w: tab_w,
+                    h: tab_h,
+                },
+            });
+        }
+    }
+
+    items.extend(util_items);
     items.push(SidebarItem {
         action: SidebarAction::TrimRam,
         rect: HitRect {
@@ -663,73 +744,88 @@ pub fn compute_sidebar_items(
         },
     });
 
-    items
+    SidebarLayout {
+        items,
+        apps_viewport: SidebarViewport {
+            top: viewport_top,
+            bottom: viewport_bottom,
+            content_h,
+            max_scroll,
+            scroll_y,
+        },
+    }
 }
 
-/// Computes exact physical pixel rectangles for the 2x2 platform cards on the Welcome Launcher.
+fn hit_test_sidebar(layout: &SidebarLayout, px: i32, py: i32) -> Option<SidebarAction> {
+    let vp = layout.apps_viewport;
+    for item in &layout.items {
+        let hit_rc = match item.action {
+            SidebarAction::App(_) => match item.rect.intersect_vertical(vp.top, vp.bottom) {
+                Some(clipped) => clipped,
+                None => continue,
+            },
+            _ => item.rect,
+        };
+        if hit_rc.contains(px, py) {
+            return Some(item.action);
+        }
+    }
+    None
+}
+
+/// Computes exact physical pixel rectangles for the responsive 8-platform Welcome Launcher grid:
+/// - Wide windows (>= 840 logical px): 4 columns x 2 rows (vertical Bento card layout)
+/// - Narrow windows (< 840 logical px): 2 columns x 4 rows (compact horizontal card layout)
 pub fn compute_welcome_cards(width: i32, height: i32, scale: f32) -> [WelcomeCard; AppId::COUNT] {
     let s = scale.clamp(0.75, 3.0);
-    let pad_x = (28.0 * s).round() as i32;
-    let gap = (16.0 * s).round() as i32;
-
+    let pad_x = (24.0 * s).round() as i32;
     let avail_w = (width - pad_x * 2).max((260.0 * s).round() as i32);
-    let grid_w = avail_w.min((680.0 * s).round() as i32);
-    let card_w = ((grid_w - gap) / 2).max((120.0 * s).round() as i32);
-    let card_h = (118.0 * s).round() as i32;
 
-    let total_grid_h = card_h * 2 + gap;
-    let start_x = (width - (card_w * 2 + gap)) / 2;
-    let min_top = (92.0 * s).round() as i32;
+    let wide_4x2 = avail_w >= (820.0 * s).round() as i32;
+    let (cols, rows, vertical_layout) = if wide_4x2 { (4, 2, true) } else { (2, 4, false) };
+
+    let gap = (if wide_4x2 { 14.0 } else { 10.0 } * s).round() as i32;
+    let max_grid_w = (if wide_4x2 { 1060.0 } else { 680.0 } * s).round() as i32;
+    let grid_w = avail_w.min(max_grid_w);
+    let card_w = ((grid_w - gap * (cols - 1)) / cols).max((120.0 * s).round() as i32);
+
+    let min_top = (if wide_4x2 { 92.0 } else { 64.0 } * s).round() as i32;
+    let footer_reserve = (if wide_4x2 { 56.0 } else { 42.0 } * s).round() as i32;
+    let avail_h = (height - min_top - footer_reserve).max((240.0 * s).round() as i32);
+
+    let desired_card_h = (if wide_4x2 { 134.0 } else { 96.0 } * s).round() as i32;
+    let max_fit_h = ((avail_h - gap * (rows - 1)) / rows).max((68.0 * s).round() as i32);
+    let card_h = desired_card_h.min(max_fit_h);
+
+    let total_grid_w = card_w * cols + gap * (cols - 1);
+    let total_grid_h = card_h * rows + gap * (rows - 1);
+    let start_x = (width - total_grid_w) / 2;
     let centered_top = (height - total_grid_h) / 2 + (8.0 * s).round() as i32;
     let start_y = centered_top.max(min_top);
 
-    [
+    std::array::from_fn(|idx| {
+        let col = (idx as i32) % cols;
+        let row = (idx as i32) / cols;
         WelcomeCard {
-            app: AppId::Zalo,
+            app: AppId::ALL[idx],
             rect: HitRect {
-                x: start_x,
-                y: start_y,
+                x: start_x + col * (card_w + gap),
+                y: start_y + row * (card_h + gap),
                 w: card_w,
                 h: card_h,
             },
-        },
-        WelcomeCard {
-            app: AppId::YouTube,
-            rect: HitRect {
-                x: start_x + card_w + gap,
-                y: start_y,
-                w: card_w,
-                h: card_h,
-            },
-        },
-        WelcomeCard {
-            app: AppId::Messenger,
-            rect: HitRect {
-                x: start_x,
-                y: start_y + card_h + gap,
-                w: card_w,
-                h: card_h,
-            },
-        },
-        WelcomeCard {
-            app: AppId::Facebook,
-            rect: HitRect {
-                x: start_x + card_w + gap,
-                y: start_y + card_h + gap,
-                w: card_w,
-                h: card_h,
-            },
-        },
-    ]
+            vertical_layout,
+        }
+    })
 }
 
 fn tooltip_for_action(action: SidebarAction, state: &NativeUiSnapshot, drawer_open: bool) -> String {
     match action {
         SidebarAction::AppLauncher => {
             if drawer_open {
-                "Social Lite • Bấm để thu gọn danh sách app".to_string()
+                "Social Lite (8 nền tảng) • Bấm để thu gọn danh sách app".to_string()
             } else {
-                "Social Lite • Bấm để mở sổ danh sách app".to_string()
+                "Social Lite (8 nền tảng) • Bấm để mở sổ danh sách app".to_string()
             }
         }
         SidebarAction::App(app) => {
@@ -739,27 +835,39 @@ fn tooltip_for_action(action: SidebarAction, state: &NativeUiSnapshot, drawer_op
             let audio = state.audio[idx];
             let shortcut = idx + 1;
             let status = if !loaded {
-                "Bấm để khởi chạy"
+                "Bấm để khởi chạy (0 MB)"
             } else if audio {
                 "Đang phát âm thanh nền • Chuột phải để đóng (0 MB)"
             } else if sleeping {
                 "Đang ngủ tiết kiệm RAM • Bấm để đánh thức • Chuột phải để đóng (0 MB)"
             } else {
                 match app {
-                    AppId::Zalo | AppId::Messenger => {
+                    AppId::Zalo | AppId::Messenger | AppId::Telegram => {
                         "Đang giữ đoạn chat & thông báo • Chuột phải để đóng (0 MB)"
                     }
                     AppId::YouTube => {
                         "Đang mở • Tự giữ khi phát nhạc • Chuột phải để đóng (0 MB)"
                     }
-                    AppId::Facebook => {
-                        "Đang mở • Tự ngủ sau 2p, tự đóng sau 5p • Chuột phải để đóng (0 MB)"
+                    AppId::Facebook | AppId::Instagram => {
+                        "Đang mở • Chặn bài tài trợ • Tự ngủ 2p, tự đóng 5p • Chuột phải đóng ngay"
+                    }
+                    AppId::Gemini => {
+                        "Đang mở • Tự ngủ chậm 15p, không tự hủy để giữ bản nháp • Chuột phải đóng"
+                    }
+                    AppId::Sheets => {
+                        "Đang mở • Không tự hủy để tránh mất dữ liệu • Chuột phải để đóng (0 MB)"
                     }
                 }
             };
             format!("{} (Ctrl+{}) • {}", app.name(), shortcut, status)
         }
-        SidebarAction::Reload => "Tải lại tab hiện tại (F5)".to_string(),
+        SidebarAction::Reload => {
+            "Tải lại tab hiện tại (F5) • Chuột phải: Quay lại trang trước (Alt+←)".to_string()
+        }
+        SidebarAction::OpenExternal => {
+            "Mở trang của tab hiện tại bằng trình duyệt mặc định (hữu ích cho Google Sheets / Auth)"
+                .to_string()
+        }
         SidebarAction::Mute => {
             if state.active_muted {
                 "Đang tắt tiếng tab hiện tại • Bấm để bật lại".to_string()
@@ -778,7 +886,14 @@ fn tooltip_for_action(action: SidebarAction, state: &NativeUiSnapshot, drawer_op
             }
         }
         SidebarAction::Sleep => "Cho các tab đang ẩn đi ngủ & giải phóng RAM ngay".to_string(),
-        SidebarAction::DiskClean => "Dọn dung lượng ổ đĩa (Giữ nguyên đăng nhập)".to_string(),
+        SidebarAction::ThemeToggle => {
+            if state.light_theme {
+                "Giao diện: SÁNG (Airbnb Tactile) • Bấm để chuyển sang TỐI".to_string()
+            } else {
+                "Giao diện: TỐI • Bấm để chuyển sang SÁNG (Airbnb Tactile)".to_string()
+            }
+        }
+        SidebarAction::DiskClean => "Dọn dung lượng ổ đĩa (Giữ nguyên đăng nhập & chat)".to_string(),
         SidebarAction::TrimRam => format!(
             "Tổng RAM hiện tại: {:.1} MB • Bấm để giải phóng RAM ngay",
             state.ram_mb
@@ -883,7 +998,12 @@ impl NativeChrome {
                     ti.hwnd = sidebar_hwnd;
                     ti.uId = sidebar_hwnd as usize;
                     ti.lpszText = empty_tip.as_mut_ptr();
-                    SendMessageW(tip_hwnd, TTM_ADDTOOLW, 0, &ti as *const TTTOOLINFOW as LPARAM);
+                    SendMessageW(
+                        tip_hwnd,
+                        TTM_ADDTOOLW,
+                        0,
+                        &ti as *const TTTOOLINFOW as LPARAM,
+                    );
                 }
             }
 
@@ -916,12 +1036,47 @@ impl NativeChrome {
         }
     }
 
-    /// Ensures the sidebar app drawer is unfolded when switching tabs via keyboard or tray menu.
-    pub fn ensure_drawer_open(&self) {
+    /// Ensures the sidebar app drawer is unfolded and scrolled so `target` is visible when
+    /// switching tabs via keyboard (`Ctrl+1..8`) or tray menu.
+    pub fn ensure_drawer_open_for(&self, target: AppId) {
         let reopened = sidebar_anim_store()
             .lock()
             .map(|mut anim| anim.ensure_open())
             .unwrap_or(false);
+
+        if !self.sidebar_hwnd.is_null() {
+            let mut rc: RECT = unsafe { zeroed() };
+            unsafe {
+                let _ = GetClientRect(self.sidebar_hwnd, &mut rc);
+            }
+            let state = current_snapshot();
+            let cur_scroll = SIDEBAR_SCROLL_Y.load(Ordering::Relaxed);
+            let layout = compute_sidebar_layout(
+                (rc.right - rc.left).max(1),
+                (rc.bottom - rc.top).max(1),
+                state.scale,
+                true,
+                cur_scroll,
+            );
+            let vp = layout.apps_viewport;
+            if let Some(it) = layout
+                .items
+                .iter()
+                .find(|it| it.action == SidebarAction::App(target))
+            {
+                let mut next_scroll = vp.scroll_y;
+                if it.rect.y < vp.top {
+                    next_scroll = (next_scroll - (vp.top - it.rect.y)).clamp(0, vp.max_scroll);
+                } else if it.rect.y + it.rect.h > vp.bottom {
+                    next_scroll = (next_scroll + (it.rect.y + it.rect.h - vp.bottom))
+                        .clamp(0, vp.max_scroll);
+                }
+                if next_scroll != cur_scroll {
+                    SIDEBAR_SCROLL_Y.store(next_scroll, Ordering::Relaxed);
+                }
+            }
+        }
+
         if reopened {
             unsafe {
                 start_sidebar_anim_timer(self.sidebar_hwnd);
@@ -1006,15 +1161,10 @@ fn update_sidebar_tooltip(sidebar_hwnd: HWND, text: &str) {
 fn handle_common_keydown(wparam: WPARAM) -> bool {
     let vk = wparam as u32;
     let ctrl_down = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
-    if ctrl_down {
-        let app = match vk {
-            0x31 => Some(AppId::Zalo),
-            0x32 => Some(AppId::YouTube),
-            0x33 => Some(AppId::Messenger),
-            0x34 => Some(AppId::Facebook),
-            _ => None,
-        };
-        if let Some(target) = app {
+    let shift_down = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+    let alt_down = unsafe { GetKeyState(VK_MENU as i32) } < 0;
+    if ctrl_down && !shift_down && !alt_down && (0x31..=0x38).contains(&vk) {
+        if let Some(&target) = AppId::ALL.get((vk - 0x31) as usize) {
             crate::request_tab_switch(target);
             return true;
         }
@@ -1057,6 +1207,31 @@ unsafe extern "system" fn sidebar_wndproc(
             SetCursor(cursor);
             1
         }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32;
+            let mut rc: RECT = zeroed();
+            GetClientRect(hwnd, &mut rc);
+            let state = current_snapshot();
+            let drawer_open = current_drawer_open();
+            let cur = SIDEBAR_SCROLL_Y.load(Ordering::Relaxed);
+            let layout = compute_sidebar_layout(
+                rc.right - rc.left,
+                rc.bottom - rc.top,
+                state.scale,
+                drawer_open,
+                cur,
+            );
+            if layout.apps_viewport.max_scroll > 0 {
+                let step = ((36.0 * state.scale.clamp(0.75, 3.0)).round() as i32).max(20);
+                let next = if delta > 0 { cur - step } else { cur + step }
+                    .clamp(0, layout.apps_viewport.max_scroll);
+                if next != cur {
+                    SIDEBAR_SCROLL_Y.store(next, Ordering::Relaxed);
+                    InvalidateRect(hwnd, null(), 0);
+                }
+            }
+            0
+        }
         WM_TIMER => {
             if wparam == TIMER_SIDEBAR_ANIM {
                 let reduced = prefers_reduced_motion();
@@ -1094,12 +1269,15 @@ unsafe extern "system" fn sidebar_wndproc(
             GetClientRect(hwnd, &mut rc);
             let state = current_snapshot();
             let drawer_open = current_drawer_open();
-            let items =
-                compute_sidebar_items(rc.right - rc.left, rc.bottom - rc.top, state.scale, drawer_open);
-            let hit = items
-                .into_iter()
-                .find(|it| it.rect.contains(px, py))
-                .map(|it| it.action);
+            let cur_scroll = SIDEBAR_SCROLL_Y.load(Ordering::Relaxed);
+            let layout = compute_sidebar_layout(
+                rc.right - rc.left,
+                rc.bottom - rc.top,
+                state.scale,
+                drawer_open,
+                cur_scroll,
+            );
+            let hit = hit_test_sidebar(&layout, px, py);
 
             let changed = if let Ok(mut guard) = SIDEBAR_HOVER.lock() {
                 if *guard != hit {
@@ -1138,16 +1316,62 @@ unsafe extern "system" fn sidebar_wndproc(
             }
             0
         }
-        WM_LBUTTONUP => {
+        WM_LBUTTONDOWN => {
             let (px, py) = lparam_xy(lparam);
             let mut rc: RECT = zeroed();
             GetClientRect(hwnd, &mut rc);
             let state = current_snapshot();
             let drawer_open = current_drawer_open();
-            let items =
-                compute_sidebar_items(rc.right - rc.left, rc.bottom - rc.top, state.scale, drawer_open);
-            if let Some(item) = items.into_iter().find(|it| it.rect.contains(px, py)) {
-                match item.action {
+            let cur_scroll = SIDEBAR_SCROLL_Y.load(Ordering::Relaxed);
+            let layout = compute_sidebar_layout(
+                rc.right - rc.left,
+                rc.bottom - rc.top,
+                state.scale,
+                drawer_open,
+                cur_scroll,
+            );
+            let hit = hit_test_sidebar(&layout, px, py);
+            if hit.is_some() {
+                if let Ok(mut guard) = SIDEBAR_PRESSED.lock() {
+                    *guard = hit;
+                }
+                SetCapture(hwnd);
+                InvalidateRect(hwnd, null(), 0);
+            }
+            0
+        }
+        WM_CAPTURECHANGED => {
+            if let Ok(mut guard) = SIDEBAR_PRESSED.lock() {
+                if guard.take().is_some() {
+                    InvalidateRect(hwnd, null(), 0);
+                }
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            let was_pressed = SIDEBAR_PRESSED
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take());
+            if was_pressed.is_some() {
+                ReleaseCapture();
+                InvalidateRect(hwnd, null(), 0);
+            }
+            let (px, py) = lparam_xy(lparam);
+            let mut rc: RECT = zeroed();
+            GetClientRect(hwnd, &mut rc);
+            let state = current_snapshot();
+            let drawer_open = current_drawer_open();
+            let cur_scroll = SIDEBAR_SCROLL_Y.load(Ordering::Relaxed);
+            let layout = compute_sidebar_layout(
+                rc.right - rc.left,
+                rc.bottom - rc.top,
+                state.scale,
+                drawer_open,
+                cur_scroll,
+            );
+            if let Some(action) = hit_test_sidebar(&layout, px, py) {
+                match action {
                     SidebarAction::AppLauncher => {
                         let now_open = sidebar_anim_store()
                             .lock()
@@ -1166,6 +1390,11 @@ unsafe extern "system" fn sidebar_wndproc(
                             let _ = p.send_event(UserEvent::ReloadActiveTab);
                         }
                     }
+                    SidebarAction::OpenExternal => {
+                        if let Some(p) = UI_PROXY.get() {
+                            let _ = p.send_event(UserEvent::OpenActiveInBrowser);
+                        }
+                    }
                     SidebarAction::Mute => {
                         if let Some(p) = UI_PROXY.get() {
                             let _ = p.send_event(UserEvent::ToggleActiveMute);
@@ -1179,6 +1408,21 @@ unsafe extern "system" fn sidebar_wndproc(
                     SidebarAction::Sleep => {
                         if let Some(p) = UI_PROXY.get() {
                             let _ = p.send_event(UserEvent::SleepInactiveTabs);
+                        }
+                    }
+                    SidebarAction::ThemeToggle => {
+                        let mut preview_state = state.clone();
+                        preview_state.light_theme = !preview_state.light_theme;
+                        update_sidebar_tooltip(
+                            hwnd,
+                            &tooltip_for_action(
+                                SidebarAction::ThemeToggle,
+                                &preview_state,
+                                drawer_open,
+                            ),
+                        );
+                        if let Some(p) = UI_PROXY.get() {
+                            let _ = p.send_event(UserEvent::ToggleUiTheme);
                         }
                     }
                     SidebarAction::DiskClean => {
@@ -1201,13 +1445,27 @@ unsafe extern "system" fn sidebar_wndproc(
             GetClientRect(hwnd, &mut rc);
             let state = current_snapshot();
             let drawer_open = current_drawer_open();
-            let items =
-                compute_sidebar_items(rc.right - rc.left, rc.bottom - rc.top, state.scale, drawer_open);
-            if let Some(item) = items.into_iter().find(|it| it.rect.contains(px, py)) {
-                if let SidebarAction::App(app) = item.action {
-                    if let Some(p) = UI_PROXY.get() {
-                        let _ = p.send_event(UserEvent::UnloadTab(app));
+            let cur_scroll = SIDEBAR_SCROLL_Y.load(Ordering::Relaxed);
+            let layout = compute_sidebar_layout(
+                rc.right - rc.left,
+                rc.bottom - rc.top,
+                state.scale,
+                drawer_open,
+                cur_scroll,
+            );
+            if let Some(action) = hit_test_sidebar(&layout, px, py) {
+                match action {
+                    SidebarAction::App(app) => {
+                        if let Some(p) = UI_PROXY.get() {
+                            let _ = p.send_event(UserEvent::UnloadTab(app));
+                        }
                     }
+                    SidebarAction::Reload => {
+                        if let Some(p) = UI_PROXY.get() {
+                            let _ = p.send_event(UserEvent::GoBackActiveTab);
+                        }
+                    }
+                    _ => {}
                 }
             }
             0
@@ -1232,23 +1490,30 @@ unsafe extern "system" fn sidebar_wndproc(
 
             let state = current_snapshot();
             let hover = SIDEBAR_HOVER.lock().ok().and_then(|g| *g);
+            let pressed = SIDEBAR_PRESSED.lock().ok().and_then(|g| *g);
             let reduced = prefers_reduced_motion();
             let (drawer_open, elapsed_ms, fan_angle) = sidebar_anim_store()
                 .lock()
                 .map(|a| (a.drawer_open, a.elapsed_ms(), a.fan_angle_deg))
                 .unwrap_or((true, 9999.0, 0.0));
+            let cur_scroll = SIDEBAR_SCROLL_Y.load(Ordering::Relaxed);
 
-            paint_sidebar(
+            let clamped_scroll = paint_sidebar(
                 mem_dc,
                 w,
                 h,
                 &state,
                 hover,
+                pressed,
                 drawer_open,
+                cur_scroll,
                 elapsed_ms,
                 fan_angle,
                 reduced,
             );
+            if clamped_scroll != cur_scroll {
+                SIDEBAR_SCROLL_Y.store(clamped_scroll, Ordering::Relaxed);
+            }
 
             BitBlt(paint_dc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
             SelectObject(mem_dc, old_bmp);
@@ -1301,7 +1566,10 @@ unsafe extern "system" fn welcome_wndproc(
             GetClientRect(hwnd, &mut rc);
             let state = current_snapshot();
             let cards = compute_welcome_cards(rc.right - rc.left, rc.bottom - rc.top, state.scale);
-            let hit = cards.into_iter().find(|c| c.rect.contains(px, py)).map(|c| c.app);
+            let hit = cards
+                .into_iter()
+                .find(|c| c.rect.contains(px, py))
+                .map(|c| c.app);
 
             if let Ok(mut guard) = WELCOME_HOVER.lock() {
                 if *guard != hit {
@@ -1319,7 +1587,42 @@ unsafe extern "system" fn welcome_wndproc(
             }
             0
         }
+        WM_LBUTTONDOWN => {
+            let (px, py) = lparam_xy(lparam);
+            let mut rc: RECT = zeroed();
+            GetClientRect(hwnd, &mut rc);
+            let state = current_snapshot();
+            let cards = compute_welcome_cards(rc.right - rc.left, rc.bottom - rc.top, state.scale);
+            let hit = cards
+                .into_iter()
+                .find(|c| c.rect.contains(px, py))
+                .map(|c| c.app);
+            if hit.is_some() {
+                if let Ok(mut guard) = WELCOME_PRESSED.lock() {
+                    *guard = hit;
+                }
+                SetCapture(hwnd);
+                InvalidateRect(hwnd, null(), 0);
+            }
+            0
+        }
+        WM_CAPTURECHANGED => {
+            if let Ok(mut guard) = WELCOME_PRESSED.lock() {
+                if guard.take().is_some() {
+                    InvalidateRect(hwnd, null(), 0);
+                }
+            }
+            0
+        }
         WM_LBUTTONUP => {
+            let was_pressed = WELCOME_PRESSED
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take());
+            if was_pressed.is_some() {
+                ReleaseCapture();
+                InvalidateRect(hwnd, null(), 0);
+            }
             let (px, py) = lparam_xy(lparam);
             let mut rc: RECT = zeroed();
             GetClientRect(hwnd, &mut rc);
@@ -1350,12 +1653,13 @@ unsafe extern "system" fn welcome_wndproc(
 
             let state = current_snapshot();
             let hover = WELCOME_HOVER.lock().ok().and_then(|g| *g);
+            let pressed = WELCOME_PRESSED.lock().ok().and_then(|g| *g);
             let reduced = prefers_reduced_motion();
             let elapsed_ms = welcome_anim_store()
                 .lock()
                 .map(|a| a.elapsed_ms())
                 .unwrap_or(9999.0);
-            paint_welcome(mem_dc, w, h, &state, hover, elapsed_ms, reduced);
+            paint_welcome(mem_dc, w, h, &state, hover, pressed, elapsed_ms, reduced);
 
             BitBlt(paint_dc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
             SelectObject(mem_dc, old_bmp);
@@ -1388,7 +1692,15 @@ unsafe fn make_round_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> *mut G
     path
 }
 
-unsafe fn fill_round_rect(gfx: *mut GpGraphics, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) {
+unsafe fn fill_round_rect(
+    gfx: *mut GpGraphics,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    color: u32,
+) {
     let path = make_round_rect_path(x, y, w, h, r);
     if path.is_null() {
         return;
@@ -1582,7 +1894,272 @@ unsafe fn draw_bitmap_centered(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TactileState {
+    Normal,
+    Hover,
+    Pressed,
+}
+
+/// Renders an authentic Airbnb `.surface-tactile` light surface in native GDI+:
+/// - `--color-bg-primary`: `#FFFFFF`, `--color-bg-secondary`: `#F7F7F7`, `--color-border`: `#E5E5E5`
+/// - Vertical gradient `#F7F7F7` (top) -> `#FFFFFF` (bottom)
+/// - Multi-layered soft outer drop shadow (`0 3px 8px rgba(0,0,0,0.08)` + `0 1px 2px rgba(0,0,0,0.05)`)
+/// - Elevated hover shadow (`0 6px 14px rgba(0,0,0,0.11)` + `0 2px 4px rgba(0,0,0,0.06)`)
+/// - Inner top white highlight (`inset 0 1px 0 rgba(255,255,255,0.9 / 0.95)`) & bottom soft recess
+/// - `:active` pressed state: `scale(0.98)` + tight shadow (`0 1px 3px rgba(0,0,0,0.08)`) + inset top press shade
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_airbnb_tactile_surface(
+    gfx: *mut GpGraphics,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    state: TactileState,
+    s: f32,
+    opacity: f32,
+) {
+    let op = opacity.clamp(0.0, 1.0);
+    if op <= 0.005 || w <= 1.0 || h <= 1.0 {
+        return;
+    }
+
+    let (px, py, pw, ph, pr) = if state == TactileState::Pressed {
+        let sc = 0.98f32;
+        let nw = w * sc;
+        let nh = h * sc;
+        (x + (w - nw) * 0.5, y + (h - nh) * 0.5, nw, nh, radius * sc)
+    } else {
+        (x, y, w, h, radius)
+    };
+
+    // 1. Multi-layer soft outer drop shadow
+    match state {
+        TactileState::Normal => {
+            // Ambient: 0 3px 8px rgba(0, 0, 0, 0.08)
+            for &(spread, dy, alpha) in &[
+                (3.6 * s, 3.0 * s, 3.5f32),
+                (2.4 * s, 2.5 * s, 4.5f32),
+                (1.4 * s, 2.0 * s, 5.5f32),
+                (0.5 * s, 1.5 * s, 6.5f32),
+            ] {
+                let a = (alpha * op).round() as u8;
+                if a > 0 {
+                    fill_round_rect(
+                        gfx,
+                        px - spread,
+                        py - spread * 0.4 + dy,
+                        pw + spread * 2.0,
+                        ph + spread * 1.4,
+                        pr + spread * 0.5,
+                        argb(a, 0, 0, 0),
+                    );
+                }
+            }
+            // Contact: 0 1px 2px rgba(0, 0, 0, 0.05)
+            let ca = (11.0 * op).round() as u8;
+            if ca > 0 {
+                fill_round_rect(
+                    gfx,
+                    px - 0.3 * s,
+                    py + 1.0 * s,
+                    pw + 0.6 * s,
+                    ph + 0.4 * s,
+                    pr,
+                    argb(ca, 0, 0, 0),
+                );
+            }
+        }
+        TactileState::Hover => {
+            // Elevated ambient: 0 6px 14px rgba(0, 0, 0, 0.11)
+            for &(spread, dy, alpha) in &[
+                (5.8 * s, 5.4 * s, 3.0f32),
+                (4.2 * s, 4.6 * s, 4.0f32),
+                (2.8 * s, 3.8 * s, 5.0f32),
+                (1.6 * s, 3.0 * s, 6.0f32),
+                (0.6 * s, 2.2 * s, 7.0f32),
+            ] {
+                let a = (alpha * op).round() as u8;
+                if a > 0 {
+                    fill_round_rect(
+                        gfx,
+                        px - spread,
+                        py - spread * 0.35 + dy,
+                        pw + spread * 2.0,
+                        ph + spread * 1.35,
+                        pr + spread * 0.5,
+                        argb(a, 0, 0, 0),
+                    );
+                }
+            }
+            // Elevated contact: 0 2px 4px rgba(0, 0, 0, 0.06)
+            let ca = (13.0 * op).round() as u8;
+            if ca > 0 {
+                fill_round_rect(
+                    gfx,
+                    px - 0.5 * s,
+                    py + 1.8 * s,
+                    pw + 1.0 * s,
+                    ph + 0.6 * s,
+                    pr,
+                    argb(ca, 0, 0, 0),
+                );
+            }
+        }
+        TactileState::Pressed => {
+            // Tight grounded shadow: 0 1px 3px rgba(0, 0, 0, 0.08)
+            for &(spread, dy, alpha) in &[(1.6 * s, 1.0 * s, 7.0f32), (0.6 * s, 0.8 * s, 9.0f32)] {
+                let a = (alpha * op).round() as u8;
+                if a > 0 {
+                    fill_round_rect(
+                        gfx,
+                        px - spread,
+                        py - spread * 0.3 + dy,
+                        pw + spread * 2.0,
+                        ph + spread * 1.2,
+                        pr + spread * 0.3,
+                        argb(a, 0, 0, 0),
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. Vertical linear gradient fill: #F7F7F7 (top) -> #FFFFFF (bottom)
+    let path = make_round_rect_path(px, py, pw, ph, pr);
+    if path.is_null() {
+        return;
+    }
+
+    let surf_alpha = (255.0 * op).round() as u8;
+    let (top_col, bot_col) = if state == TactileState::Pressed {
+        (argb(surf_alpha, 242, 242, 242), argb(surf_alpha, 251, 251, 251))
+    } else {
+        (argb(surf_alpha, 247, 247, 247), argb(surf_alpha, 255, 255, 255))
+    };
+    let grad_rc = RectF {
+        X: px,
+        Y: py - 0.5,
+        Width: pw.max(1.0),
+        Height: (ph + 1.0).max(2.0),
+    };
+    let mut grad_brush = null_mut();
+    GdipCreateLineBrushFromRect(
+        &grad_rc,
+        top_col,
+        bot_col,
+        LinearGradientModeVertical,
+        WrapModeTileFlipXY,
+        &mut grad_brush,
+    );
+    if !grad_brush.is_null() {
+        GdipFillPath(gfx, grad_brush as *mut GpBrush, path);
+        GdipDeleteBrush(grad_brush as *mut GpBrush);
+    }
+
+    // 3. Clipped inner highlights & recesses (preserves outer scroll clip via CombineModeIntersect!)
+    let mut g_state: u32 = 0;
+    GdipSaveGraphics(gfx, &mut g_state);
+    GdipSetClipPath(gfx, path, CombineModeIntersect);
+
+    if state == TactileState::Pressed {
+        // inset 0 1px 2px rgba(0, 0, 0, 0.05)
+        let inset_a = (15.0 * op).round() as u8;
+        if inset_a > 0 {
+            stroke_round_rect(
+                gfx,
+                RectF {
+                    X: px + 0.5 * s,
+                    Y: py + 1.0 * s,
+                    Width: (pw - 1.0 * s).max(1.0),
+                    Height: (ph - 0.5 * s).max(1.0),
+                },
+                (pr - 0.5 * s).max(1.0),
+                argb(inset_a, 0, 0, 0),
+                1.6 * s,
+            );
+            let top_rc = RectF {
+                X: px,
+                Y: py,
+                Width: pw.max(1.0),
+                Height: (3.2 * s).max(2.0),
+            };
+            let mut top_sh = null_mut();
+            GdipCreateLineBrushFromRect(
+                &top_rc,
+                argb((13.0 * op).round() as u8, 0, 0, 0),
+                argb(0, 0, 0, 0),
+                LinearGradientModeVertical,
+                WrapModeTileFlipXY,
+                &mut top_sh,
+            );
+            if !top_sh.is_null() {
+                GdipFillRectangle(gfx, top_sh as *mut GpBrush, top_rc.X, top_rc.Y, top_rc.Width, top_rc.Height);
+                GdipDeleteBrush(top_sh as *mut GpBrush);
+            }
+        }
+    } else {
+        // inset 0 1px 0 rgba(255, 255, 255, 0.9 / 0.95)
+        let hi_alpha = ((if state == TactileState::Hover { 242.0 } else { 230.0 }) * op).round() as u8;
+        if hi_alpha > 0 {
+            stroke_round_rect(
+                gfx,
+                RectF {
+                    X: px + 0.5 * s,
+                    Y: py + 1.0 * s,
+                    Width: (pw - 1.0 * s).max(1.0),
+                    Height: (ph - 0.5 * s).max(1.0),
+                },
+                (pr - 0.5 * s).max(1.0),
+                argb(hi_alpha, 255, 255, 255),
+                1.15 * s,
+            );
+        }
+
+        // inset 0 -2px 3px rgba(0, 0, 0, 0.035)
+        let bot_h = (3.2 * s).max(2.0);
+        let bot_rc = RectF {
+            X: px,
+            Y: py + ph - bot_h,
+            Width: pw.max(1.0),
+            Height: bot_h,
+        };
+        let mut bot_sh = null_mut();
+        GdipCreateLineBrushFromRect(
+            &bot_rc,
+            argb(0, 0, 0, 0),
+            argb((10.0 * op).round() as u8, 0, 0, 0),
+            LinearGradientModeVertical,
+            WrapModeTileFlipXY,
+            &mut bot_sh,
+        );
+        if !bot_sh.is_null() {
+            GdipFillRectangle(gfx, bot_sh as *mut GpBrush, bot_rc.X, bot_rc.Y, bot_rc.Width, bot_rc.Height);
+            GdipDeleteBrush(bot_sh as *mut GpBrush);
+        }
+    }
+
+    GdipRestoreGraphics(gfx, g_state);
+    GdipDeletePath(path);
+
+    // 4. Crisp 1px #E5E5E5 outer border (--color-border)
+    stroke_round_rect(
+        gfx,
+        RectF {
+            X: px,
+            Y: py,
+            Width: pw,
+            Height: ph,
+        },
+        pr,
+        argb((255.0 * op).round() as u8, 229, 229, 229),
+        (1.0 * s).max(1.0),
+    );
+}
+
 /// Draws the circular 4-blade turbine Social Lite hub logo with smooth rotational spin on hover/click.
+#[allow(clippy::too_many_arguments)]
 unsafe fn draw_hub_fan_icon(
     gfx: *mut GpGraphics,
     cx: f32,
@@ -1590,41 +2167,69 @@ unsafe fn draw_hub_fan_icon(
     sz: f32,
     angle_deg: f32,
     is_hover: bool,
+    is_pressed: bool,
+    light_theme: bool,
+    s: f32,
 ) {
     let r = sz * 0.5;
-    fill_circle(gfx, cx, cy, r, argb(255, 16, 23, 38));
-    stroke_circle(
-        gfx,
-        cx,
-        cy,
-        r - 0.6,
-        argb(if is_hover { 95 } else { 42 }, 255, 255, 255),
-        1.1,
-    );
+    if light_theme {
+        let t_state = if is_pressed {
+            TactileState::Pressed
+        } else if is_hover {
+            TactileState::Hover
+        } else {
+            TactileState::Normal
+        };
+        draw_airbnb_tactile_surface(gfx, cx - r, cy - r, sz, sz, r, t_state, s, 1.0);
+    } else {
+        fill_circle(gfx, cx, cy, r, argb(255, 16, 23, 38));
+        stroke_circle(
+            gfx,
+            cx,
+            cy,
+            r - 0.6,
+            argb(if is_hover { 95 } else { 42 }, 255, 255, 255),
+            1.1,
+        );
+    }
 
+    let blade_scale = if is_pressed { 0.98 } else { 1.0 };
     if let Some(bmps) = brand_bitmaps() {
         let blades = bmps.hub_blades_bmp();
         if !blades.is_null() {
             GdipTranslateWorldTransform(gfx, cx, cy, MatrixOrderPrepend);
             GdipRotateWorldTransform(gfx, angle_deg, MatrixOrderPrepend);
-            draw_bitmap_centered(gfx, blades, 0.0, 0.0, sz * 0.96, 1.0);
+            draw_bitmap_centered(gfx, blades, 0.0, 0.0, sz * 0.90 * blade_scale, 1.0);
             GdipResetWorldTransform(gfx);
         }
     }
 
     // Center hub cap
-    fill_circle(gfx, cx, cy, sz * 0.135, argb(255, 15, 21, 34));
-    fill_circle(gfx, cx, cy, sz * 0.084, argb(255, 248, 250, 252));
+    if light_theme {
+        fill_circle(gfx, cx, cy, sz * 0.145 * blade_scale, argb(255, 229, 229, 229));
+        fill_circle(gfx, cx, cy, sz * 0.11 * blade_scale, argb(255, 255, 255, 255));
+    } else {
+        fill_circle(gfx, cx, cy, sz * 0.135, argb(255, 15, 21, 34));
+        fill_circle(gfx, cx, cy, sz * 0.084, argb(255, 248, 250, 252));
+    }
 }
 
 /// Draws the exact embedded brand logo from `Icon/` centered at `(cx, cy)`.
-unsafe fn draw_brand_icon(gfx: *mut GpGraphics, app: AppId, cx: f32, cy: f32, sz: f32, opacity: f32) {
+unsafe fn draw_brand_icon(
+    gfx: *mut GpGraphics,
+    app: AppId,
+    cx: f32,
+    cy: f32,
+    sz: f32,
+    opacity: f32,
+) {
     if let Some(bmps) = brand_bitmaps() {
         let bmp = bmps.app_bmp(app);
         if !bmp.is_null() {
-            // YouTube horizontal pill benefits from a slight +10% visual width balance next to square/circle logos
+            // Horizontal logos (YouTube & Google Sheets) get slight +10-12% optical balance
             let draw_sz = match app {
                 AppId::YouTube => sz * 1.12,
+                AppId::Sheets => sz * 1.10,
                 _ => sz,
             };
             draw_bitmap_centered(gfx, bmp, cx, cy, draw_sz, opacity);
@@ -1648,49 +2253,99 @@ unsafe fn draw_util_icon(
 ) {
     let muted = state.active_muted;
     let adblock_on = state.adblock_enabled;
-    let pen = make_round_pen(color, (1.85 * s).max(1.5));
+    let pen = make_round_pen(color, (1.75 * s).max(1.4));
     if pen.is_null() {
         return;
     }
 
     match action {
         SidebarAction::Reload => {
-            let r = 6.4 * s;
+            let r = 5.8 * s;
             GdipDrawArc(gfx, pen, cx - r, cy - r, r * 2.0, r * 2.0, 35.0, 290.0);
             let ax = cx + r * 0.82;
             let ay = cy - r * 0.56;
-            GdipDrawLine(gfx, pen, ax, ay - 3.6 * s, ax, ay);
-            GdipDrawLine(gfx, pen, ax - 3.6 * s, ay, ax, ay);
+            GdipDrawLine(gfx, pen, ax, ay - 3.3 * s, ax, ay);
+            GdipDrawLine(gfx, pen, ax - 3.3 * s, ay, ax, ay);
+        }
+        SidebarAction::OpenExternal => {
+            // Open-corner box + top-right arrow ("Open in external browser")
+            let box_pts = [
+                PointF {
+                    X: cx + 0.4 * s,
+                    Y: cy - 5.4 * s,
+                },
+                PointF {
+                    X: cx - 5.4 * s,
+                    Y: cy - 5.4 * s,
+                },
+                PointF {
+                    X: cx - 5.4 * s,
+                    Y: cy + 5.4 * s,
+                },
+                PointF {
+                    X: cx + 5.4 * s,
+                    Y: cy + 5.4 * s,
+                },
+                PointF {
+                    X: cx + 5.4 * s,
+                    Y: cy - 0.4 * s,
+                },
+            ];
+            GdipDrawLines(gfx, pen, box_pts.as_ptr(), box_pts.len() as i32);
+            // Diagonal arrow to top-right
+            GdipDrawLine(
+                gfx,
+                pen,
+                cx - 0.6 * s,
+                cy + 0.6 * s,
+                cx + 5.6 * s,
+                cy - 5.6 * s,
+            );
+            let head = [
+                PointF {
+                    X: cx + 2.0 * s,
+                    Y: cy - 5.6 * s,
+                },
+                PointF {
+                    X: cx + 5.6 * s,
+                    Y: cy - 5.6 * s,
+                },
+                PointF {
+                    X: cx + 5.6 * s,
+                    Y: cy - 2.0 * s,
+                },
+            ];
+            GdipDrawLines(gfx, pen, head.as_ptr(), head.len() as i32);
         }
         SidebarAction::Mute => {
             let pts = [
                 PointF {
-                    X: cx - 6.0 * s,
-                    Y: cy - 2.3 * s,
+                    X: cx - 5.6 * s,
+                    Y: cy - 2.1 * s,
                 },
                 PointF {
-                    X: cx - 3.0 * s,
-                    Y: cy - 2.3 * s,
+                    X: cx - 2.8 * s,
+                    Y: cy - 2.1 * s,
                 },
                 PointF {
-                    X: cx + 0.5 * s,
-                    Y: cy - 5.5 * s,
+                    X: cx + 0.4 * s,
+                    Y: cy - 5.0 * s,
                 },
                 PointF {
-                    X: cx + 0.5 * s,
-                    Y: cy + 5.5 * s,
+                    X: cx + 0.4 * s,
+                    Y: cy + 5.0 * s,
                 },
                 PointF {
-                    X: cx - 3.0 * s,
-                    Y: cy + 2.3 * s,
+                    X: cx - 2.8 * s,
+                    Y: cy + 2.1 * s,
                 },
                 PointF {
-                    X: cx - 6.0 * s,
-                    Y: cy + 2.3 * s,
+                    X: cx - 5.6 * s,
+                    Y: cy + 2.1 * s,
                 },
                 PointF {
-                    X: cx - 6.0 * s,
-                    Y: cy - 2.3 * s,
+                    X: cx - 5.6 * s,
+                    Y: cy - 2.1 * s,
                 },
             ];
             GdipDrawLines(gfx, pen, pts.as_ptr(), pts.len() as i32);
@@ -1698,37 +2353,37 @@ unsafe fn draw_util_icon(
                 GdipDrawLine(
                     gfx,
                     pen,
-                    cx + 3.2 * s,
-                    cy - 2.6 * s,
-                    cx + 7.2 * s,
-                    cy + 2.6 * s,
+                    cx + 3.0 * s,
+                    cy - 2.4 * s,
+                    cx + 6.6 * s,
+                    cy + 2.4 * s,
                 );
                 GdipDrawLine(
                     gfx,
                     pen,
-                    cx + 7.2 * s,
-                    cy - 2.6 * s,
-                    cx + 3.2 * s,
-                    cy + 2.6 * s,
+                    cx + 6.6 * s,
+                    cy - 2.4 * s,
+                    cx + 3.0 * s,
+                    cy + 2.4 * s,
                 );
             } else {
                 GdipDrawArc(
                     gfx,
                     pen,
                     cx - 0.5 * s,
-                    cy - 4.0 * s,
-                    5.5 * s,
-                    8.0 * s,
+                    cy - 3.6 * s,
+                    5.0 * s,
+                    7.2 * s,
                     -50.0,
                     100.0,
                 );
                 GdipDrawArc(
                     gfx,
                     pen,
-                    cx + 0.5 * s,
-                    cy - 6.2 * s,
-                    7.5 * s,
-                    12.4 * s,
+                    cx + 0.4 * s,
+                    cy - 5.6 * s,
+                    6.8 * s,
+                    11.2 * s,
                     -50.0,
                     100.0,
                 );
@@ -1740,27 +2395,27 @@ unsafe fn draw_util_icon(
             if !path.is_null() {
                 let top = PointF {
                     X: cx,
-                    Y: cy - 7.6 * s,
+                    Y: cy - 6.8 * s,
                 };
                 let tr = PointF {
-                    X: cx + 6.2 * s,
-                    Y: cy - 5.2 * s,
+                    X: cx + 5.6 * s,
+                    Y: cy - 4.7 * s,
                 };
                 let br = PointF {
-                    X: cx + 5.4 * s,
-                    Y: cy + 1.5 * s,
+                    X: cx + 4.9 * s,
+                    Y: cy + 1.4 * s,
                 };
                 let bot = PointF {
                     X: cx,
-                    Y: cy + 7.6 * s,
+                    Y: cy + 6.8 * s,
                 };
                 let bl = PointF {
-                    X: cx - 5.4 * s,
-                    Y: cy + 1.5 * s,
+                    X: cx - 4.9 * s,
+                    Y: cy + 1.4 * s,
                 };
                 let tl = PointF {
-                    X: cx - 6.2 * s,
-                    Y: cy - 5.2 * s,
+                    X: cx - 5.6 * s,
+                    Y: cy - 4.7 * s,
                 };
                 GdipAddPathLine(path, top.X, top.Y, tr.X, tr.Y);
                 GdipAddPathLine(path, tr.X, tr.Y, br.X, br.Y);
@@ -1774,16 +2429,16 @@ unsafe fn draw_util_icon(
             if adblock_on {
                 let chk = [
                     PointF {
-                        X: cx - 2.6 * s,
+                        X: cx - 2.3 * s,
                         Y: cy + 0.2 * s,
                     },
                     PointF {
-                        X: cx - 0.5 * s,
-                        Y: cy + 2.4 * s,
+                        X: cx - 0.4 * s,
+                        Y: cy + 2.2 * s,
                     },
                     PointF {
-                        X: cx + 3.2 * s,
-                        Y: cy - 2.2 * s,
+                        X: cx + 2.9 * s,
+                        Y: cy - 2.0 * s,
                     },
                 ];
                 GdipDrawLines(gfx, pen, chk.as_ptr(), chk.len() as i32);
@@ -1791,78 +2446,141 @@ unsafe fn draw_util_icon(
                 GdipDrawLine(
                     gfx,
                     pen,
-                    cx - 2.5 * s,
-                    cy - 2.5 * s,
-                    cx + 2.5 * s,
-                    cy + 2.5 * s,
+                    cx - 2.3 * s,
+                    cy - 2.3 * s,
+                    cx + 2.3 * s,
+                    cy + 2.3 * s,
                 );
             }
         }
         SidebarAction::Sleep => {
-            let r = 6.3 * s;
-            GdipDrawArc(gfx, pen, cx - r, cy - r, r * 2.0, r * 2.0, 20.0, 240.0);
-            GdipDrawArc(
-                gfx,
-                pen,
-                cx - 1.5 * s,
-                cy - 5.8 * s,
-                9.2 * s,
-                9.2 * s,
-                115.0,
-                140.0,
-            );
+            // Crisp "Zz" snooze glyph (distinct from the Light/Dark theme Moon icon)
+            let big_z = [
+                PointF {
+                    X: cx - 5.2 * s,
+                    Y: cy - 4.8 * s,
+                },
+                PointF {
+                    X: cx + 0.4 * s,
+                    Y: cy - 4.8 * s,
+                },
+                PointF {
+                    X: cx - 5.2 * s,
+                    Y: cy + 1.8 * s,
+                },
+                PointF {
+                    X: cx + 0.4 * s,
+                    Y: cy + 1.8 * s,
+                },
+            ];
+            GdipDrawLines(gfx, pen, big_z.as_ptr(), big_z.len() as i32);
+
+            let small_z = [
+                PointF {
+                    X: cx + 1.8 * s,
+                    Y: cy + 0.4 * s,
+                },
+                PointF {
+                    X: cx + 5.6 * s,
+                    Y: cy + 0.4 * s,
+                },
+                PointF {
+                    X: cx + 1.8 * s,
+                    Y: cy + 5.2 * s,
+                },
+                PointF {
+                    X: cx + 5.6 * s,
+                    Y: cy + 5.2 * s,
+                },
+            ];
+            GdipDrawLines(gfx, pen, small_z.as_ptr(), small_z.len() as i32);
+        }
+        SidebarAction::ThemeToggle => {
+            if state.light_theme {
+                // In Light mode -> show Crescent Moon to switch to Dark
+                let r = 5.5 * s;
+                GdipDrawArc(gfx, pen, cx - r, cy - r, r * 2.0, r * 2.0, 20.0, 240.0);
+                GdipDrawArc(
+                    gfx,
+                    pen,
+                    cx - 1.3 * s,
+                    cy - 5.0 * s,
+                    8.0 * s,
+                    8.0 * s,
+                    115.0,
+                    140.0,
+                );
+            } else {
+                // In Dark mode -> show Sun (circle + 8 crisp rays) to switch to Light
+                let r = 3.0 * s;
+                GdipDrawArc(gfx, pen, cx - r, cy - r, r * 2.0, r * 2.0, 0.0, 360.0);
+                let inner = 5.0 * s;
+                let outer = 6.7 * s;
+                for i in 0..8 {
+                    let ang = (i as f32) * std::f32::consts::FRAC_PI_4;
+                    let (sin_a, cos_a) = ang.sin_cos();
+                    GdipDrawLine(
+                        gfx,
+                        pen,
+                        cx + cos_a * inner,
+                        cy + sin_a * inner,
+                        cx + cos_a * outer,
+                        cy + sin_a * outer,
+                    );
+                }
+            }
         }
         SidebarAction::DiskClean => {
             GdipDrawLine(
                 gfx,
                 pen,
-                cx - 6.2 * s,
-                cy - 4.4 * s,
-                cx + 6.2 * s,
-                cy - 4.4 * s,
+                cx - 5.6 * s,
+                cy - 4.0 * s,
+                cx + 5.6 * s,
+                cy - 4.0 * s,
             );
             GdipDrawLine(
                 gfx,
                 pen,
-                cx - 2.4 * s,
-                cy - 6.5 * s,
-                cx + 2.4 * s,
-                cy - 6.5 * s,
+                cx - 2.2 * s,
+                cy - 5.9 * s,
+                cx + 2.2 * s,
+                cy - 5.9 * s,
             );
             let body = [
                 PointF {
-                    X: cx - 4.8 * s,
-                    Y: cy - 4.4 * s,
+                    X: cx - 4.4 * s,
+                    Y: cy - 4.0 * s,
                 },
                 PointF {
-                    X: cx - 3.8 * s,
-                    Y: cy + 6.4 * s,
+                    X: cx - 3.4 * s,
+                    Y: cy + 5.8 * s,
                 },
                 PointF {
-                    X: cx + 3.8 * s,
-                    Y: cy + 6.4 * s,
+                    X: cx + 3.4 * s,
+                    Y: cy + 5.8 * s,
                 },
                 PointF {
-                    X: cx + 4.8 * s,
-                    Y: cy - 4.4 * s,
+                    X: cx + 4.4 * s,
+                    Y: cy - 4.0 * s,
                 },
             ];
             GdipDrawLines(gfx, pen, body.as_ptr(), body.len() as i32);
             GdipDrawLine(
                 gfx,
                 pen,
-                cx - 1.5 * s,
-                cy - 1.2 * s,
-                cx - 1.5 * s,
-                cy + 3.6 * s,
+                cx - 1.4 * s,
+                cy - 1.0 * s,
+                cx - 1.4 * s,
+                cy + 3.3 * s,
             );
             GdipDrawLine(
                 gfx,
                 pen,
-                cx + 1.5 * s,
-                cy - 1.2 * s,
-                cx + 1.5 * s,
-                cy + 3.6 * s,
+                cx + 1.4 * s,
+                cy - 1.0 * s,
+                cx + 1.4 * s,
+                cy + 3.3 * s,
             );
         }
         _ => {}
@@ -1878,13 +2596,18 @@ unsafe fn paint_sidebar(
     h: i32,
     state: &NativeUiSnapshot,
     hover: Option<SidebarAction>,
+    pressed: Option<SidebarAction>,
     drawer_open: bool,
+    raw_scroll_y: i32,
     elapsed_ms: f32,
     fan_angle_deg: f32,
     reduced_motion: bool,
-) {
+) -> i32 {
     let s = state.scale.clamp(0.75, 3.0);
-    let items = compute_sidebar_items(w, h, s, drawer_open);
+    let light = state.light_theme;
+    let layout = compute_sidebar_layout(w, h, s, drawer_open, raw_scroll_y);
+    let vp = layout.apps_viewport;
+    let items = &layout.items;
     let panel_sample = sample_unfold_panel(elapsed_ms, reduced_motion);
 
     // Phase 1: GDI+ anti-aliased vector & exact logo layer
@@ -1893,72 +2616,60 @@ unsafe fn paint_sidebar(
     if !gfx.is_null() {
         GdipSetSmoothingMode(gfx, SmoothingModeAntiAlias);
 
-        // Background gradient
-        let bg_rc = RectF {
-            X: 0.0,
-            Y: 0.0,
-            Width: w as f32,
-            Height: h as f32,
-        };
-        let mut bg_brush = null_mut();
-        GdipCreateLineBrushFromRect(
-            &bg_rc,
-            argb(255, 19, 26, 41),
-            argb(255, 13, 18, 29),
-            LinearGradientModeVertical,
-            WrapModeTileFlipXY,
-            &mut bg_brush,
-        );
-        if !bg_brush.is_null() {
-            GdipFillRectangle(gfx, bg_brush as *mut GpBrush, 0.0, 0.0, w as f32, h as f32);
-            GdipDeleteBrush(bg_brush as *mut GpBrush);
+        // Background: pure #FFFFFF in Light mode, deep slate gradient in Dark mode
+        if light {
+            let mut bg_brush = null_mut();
+            GdipCreateSolidFill(argb(255, 255, 255, 255), &mut bg_brush);
+            if !bg_brush.is_null() {
+                GdipFillRectangle(gfx, bg_brush as *mut GpBrush, 0.0, 0.0, w as f32, h as f32);
+                GdipDeleteBrush(bg_brush as *mut GpBrush);
+            }
+        } else {
+            let bg_rc = RectF {
+                X: 0.0,
+                Y: 0.0,
+                Width: w as f32,
+                Height: h as f32,
+            };
+            let mut bg_brush = null_mut();
+            GdipCreateLineBrushFromRect(
+                &bg_rc,
+                argb(255, 19, 26, 41),
+                argb(255, 13, 18, 29),
+                LinearGradientModeVertical,
+                WrapModeTileFlipXY,
+                &mut bg_brush,
+            );
+            if !bg_brush.is_null() {
+                GdipFillRectangle(gfx, bg_brush as *mut GpBrush, 0.0, 0.0, w as f32, h as f32);
+                GdipDeleteBrush(bg_brush as *mut GpBrush);
+            }
         }
 
-        // Right 1px divider line
+        // Right 1px divider line (#E5E5E5 in Light mode, subtle white hairline in Dark mode)
         let mut border_pen: *mut GpPen = null_mut();
-        GdipCreatePen1(argb(24, 255, 255, 255), 1.0, UnitPixel, &mut border_pen);
+        let right_border_col = if light {
+            argb(255, 229, 229, 229)
+        } else {
+            argb(24, 255, 255, 255)
+        };
+        GdipCreatePen1(right_border_col, 1.0, UnitPixel, &mut border_pen);
         if !border_pen.is_null() {
             GdipDrawLine(gfx, border_pen, (w - 1) as f32, 0.0, (w - 1) as f32, h as f32);
             GdipDeletePen(border_pen);
         }
 
-        // Rule 1 & 3: Subtle unfolding panel backdrop behind the 4 apps (animate-unfold-panel: 240ms)
-        if drawer_open && panel_sample.opacity > 0.01 {
-            let app_rects: Vec<HitRect> = items
-                .iter()
-                .filter_map(|it| match it.action {
-                    SidebarAction::App(_) => Some(it.rect),
-                    _ => None,
-                })
-                .collect();
-            if let (Some(first), Some(last)) = (app_rects.first(), app_rects.last()) {
-                let top_y = first.y as f32 - 3.0 * s;
-                let base_h = (last.y + last.h - first.y) as f32 + 6.0 * s;
-                let panel_w = 42.0 * s;
-                let panel_x = (w as f32 - panel_w) * 0.5;
-                let panel_y = top_y + panel_sample.offset_y * s;
-                let panel_h = base_h * panel_sample.scale_y;
-                let panel_alpha = (10.0 * panel_sample.opacity).round() as u8;
-                if panel_alpha > 0 {
-                    fill_round_rect(
-                        gfx,
-                        panel_x,
-                        panel_y,
-                        panel_w,
-                        panel_h,
-                        14.0 * s,
-                        argb(panel_alpha, 255, 255, 255),
-                    );
-                }
-            }
-        }
-
         // Subtle separator line above utility group
         if let Some(reload_item) = items.iter().find(|it| it.action == SidebarAction::Reload) {
-            let div_y = reload_item.rect.y as f32 - 8.0 * s;
-            let div_w = 24.0 * s;
+            let div_y = reload_item.rect.y as f32 - 6.0 * s;
+            let div_w = 26.0 * s;
             let mut div_pen: *mut GpPen = null_mut();
-            GdipCreatePen1(argb(26, 255, 255, 255), 1.0, UnitPixel, &mut div_pen);
+            let div_col = if light {
+                argb(255, 229, 229, 229)
+            } else {
+                argb(26, 255, 255, 255)
+            };
+            GdipCreatePen1(div_col, 1.0, UnitPixel, &mut div_pen);
             if !div_pen.is_null() {
                 GdipDrawLine(
                     gfx,
@@ -1972,9 +2683,13 @@ unsafe fn paint_sidebar(
             }
         }
 
-        // Draw every borderless icon item
-        for item in &items {
+        // Draw top hub fan + bottom utility buttons (unclipped)
+        for item in items {
+            if matches!(item.action, SidebarAction::App(_)) {
+                continue;
+            }
             let is_hover = hover == Some(item.action);
+            let is_pressed = pressed == Some(item.action);
             let rx = item.rect.x as f32;
             let ry = item.rect.y as f32;
             let rw = item.rect.w as f32;
@@ -1984,211 +2699,589 @@ unsafe fn paint_sidebar(
 
             match item.action {
                 SidebarAction::AppLauncher => {
-                    // Top circular 4-blade spinning fan logo (borderless)
-                    let hub_sz = if is_hover { 31.5 * s } else { 30.0 * s };
-                    draw_hub_fan_icon(gfx, cx, cy, hub_sz, fan_angle_deg, is_hover);
+                    let hub_sz = if is_hover && !light { 31.5 * s } else { 32.0 * s };
+                    draw_hub_fan_icon(
+                        gfx,
+                        cx,
+                        cy,
+                        hub_sz,
+                        fan_angle_deg,
+                        is_hover,
+                        is_pressed,
+                        light,
+                        s,
+                    );
 
-                    // When app list is folded, show green dot if any app is active/loaded
                     if !drawer_open && state.loaded.iter().any(|&v| v) {
                         let dot_r = 3.6 * s;
                         let dx = cx + hub_sz * 0.36;
                         let dy = cy + hub_sz * 0.36;
-                        fill_circle(gfx, dx, dy, dot_r + 1.3 * s, argb(255, 17, 22, 34));
+                        let cutout = if light {
+                            argb(255, 255, 255, 255)
+                        } else {
+                            argb(255, 17, 22, 34)
+                        };
+                        fill_circle(gfx, dx, dy, dot_r + 1.3 * s, cutout);
                         fill_circle(gfx, dx, dy, dot_r, argb(255, 34, 197, 94));
                     }
                 }
-                SidebarAction::App(app) => {
-                    let idx = app.index();
-                    let sample = sample_unfold_item(elapsed_ms, idx, reduced_motion);
-                    if sample.opacity <= 0.005 {
-                        continue;
-                    }
-
-                    let active = state.active == Some(app);
-                    let loaded = state.loaded[idx];
-                    let sleeping = state.sleeping[idx];
-                    let audio = state.audio[idx];
-
-                    // Borderless icon-only presentation: NO box, NO outer border!
-                    // Transform origin: top center -> apply offset_y (-10px -> 0) and scale (0.985 -> 1)
-                    let hover_lift = if is_hover { -1.2 * s } else { 0.0 };
-                    let top_anchor_y = ry + sample.offset_y * s + hover_lift;
-                    let draw_cy = top_anchor_y + (rh * 0.5) * sample.scale;
-                    let base_sz = if is_hover { 27.5 * s } else { 26.0 * s };
-                    let icon_sz = base_sz * sample.scale;
-
-                    // Subtle left green indicator bar on the currently focused app (no box around icon)
-                    if active {
-                        let bar_alpha = (255.0 * sample.opacity).round() as u8;
-                        fill_round_rect(
+                SidebarAction::TrimRam => {
+                    if light {
+                        let t_state = if is_pressed {
+                            TactileState::Pressed
+                        } else if is_hover {
+                            TactileState::Hover
+                        } else {
+                            TactileState::Normal
+                        };
+                        draw_airbnb_tactile_surface(
                             gfx,
-                            0.0,
-                            draw_cy - 9.0 * s,
-                            3.0 * s,
-                            18.0 * s,
-                            1.5 * s,
-                            argb(bar_alpha, 34, 197, 94),
+                            rx,
+                            ry,
+                            rw,
+                            rh,
+                            rh * 0.5,
+                            t_state,
+                            s,
+                            1.0,
                         );
                     }
-
-                    // Exact logo from Icon/ (slightly dimmed when unloaded = 0 MB, vivid when loaded/hovered)
-                    let base_alpha = if active || loaded {
-                        if sleeping && !active { 0.78 } else { 1.0 }
-                    } else if is_hover {
-                        0.96
-                    } else {
-                        0.64
-                    };
-                    draw_brand_icon(gfx, app, cx, draw_cy, icon_sz, base_alpha * sample.opacity);
-
-                    // Green status dot when clicked/loaded (Cyan=Audio, Violet=Sleeping, Green=Loaded/Active)
-                    let dot_rgb = if audio {
-                        Some((56, 189, 248))
-                    } else if loaded && sleeping {
-                        Some((167, 139, 250))
-                    } else if loaded || active {
-                        Some((34, 197, 94))
-                    } else {
-                        None
-                    };
-                    if let Some((dr, dg, db)) = dot_rgb {
-                        let da = (255.0 * sample.opacity).round() as u8;
-                        let dot_r = 4.0 * s * sample.scale;
-                        let dx = cx + icon_sz * 0.39;
-                        let dy = draw_cy + icon_sz * 0.39;
-                        fill_circle(gfx, dx, dy, dot_r + 1.4 * s, argb(da, 17, 22, 34));
-                        fill_circle(gfx, dx, dy, dot_r, argb(da, dr, dg, db));
-                    }
-
-                    // Unread red pill background (text drawn in Phase 2)
-                    if state.unread[idx] > 0 {
-                        let ba = (255.0 * sample.opacity).round() as u8;
-                        let bh = 14.5 * s;
-                        let bw = if state.unread[idx] > 9 { 20.5 * s } else { 14.5 * s };
-                        let bx = rx + rw - bw + 3.0 * s;
-                        let by = top_anchor_y - 2.0 * s;
-                        fill_round_rect(gfx, bx, by, bw, bh, bh * 0.5, argb(ba, 239, 68, 68));
-                    }
-                }
-                SidebarAction::TrimRam => {
-                    // Clean borderless RAM readout (no box border)
                 }
                 _ => {
-                    // Borderless utility icons: no box, no outer border — color icon directly!
-                    let icon_col = match item.action {
-                        SidebarAction::AdBlock if state.adblock_enabled => {
-                            if is_hover {
-                                argb(255, 134, 239, 172)
-                            } else {
-                                argb(255, 34, 197, 94)
+                    if light {
+                        // Light Airbnb utility button: hover -> #F7F7F7 pill, ThemeToggle/pressed -> .surface-tactile
+                        let pill_w = 34.0 * s;
+                        let pill_h = rh.min(23.0 * s);
+                        let px = cx - pill_w * 0.5;
+                        let py = cy - pill_h * 0.5;
+                        if is_pressed {
+                            draw_airbnb_tactile_surface(
+                                gfx,
+                                px,
+                                py,
+                                pill_w,
+                                pill_h,
+                                pill_h * 0.5,
+                                TactileState::Pressed,
+                                s,
+                                1.0,
+                            );
+                        } else if item.action == SidebarAction::ThemeToggle {
+                            draw_airbnb_tactile_surface(
+                                gfx,
+                                px,
+                                py,
+                                pill_w,
+                                pill_h,
+                                pill_h * 0.5,
+                                if is_hover {
+                                    TactileState::Hover
+                                } else {
+                                    TactileState::Normal
+                                },
+                                s,
+                                1.0,
+                            );
+                        } else if is_hover {
+                            fill_round_rect(
+                                gfx,
+                                px,
+                                py,
+                                pill_w,
+                                pill_h,
+                                pill_h * 0.5,
+                                argb(255, 247, 247, 247),
+                            );
+                        }
+                    }
+
+                    let icon_col = if light {
+                        match item.action {
+                            SidebarAction::AdBlock if state.adblock_enabled => {
+                                if is_hover {
+                                    argb(255, 21, 128, 61)
+                                } else {
+                                    argb(255, 22, 163, 74)
+                                }
+                            }
+                            SidebarAction::Mute if state.active_muted => {
+                                if is_hover {
+                                    argb(255, 185, 28, 28)
+                                } else {
+                                    argb(255, 220, 38, 38)
+                                }
+                            }
+                            SidebarAction::ThemeToggle => {
+                                if is_hover {
+                                    argb(255, 17, 24, 39)
+                                } else {
+                                    argb(255, 55, 65, 81)
+                                }
+                            }
+                            _ => {
+                                if is_hover {
+                                    argb(255, 34, 34, 34)
+                                } else {
+                                    argb(255, 100, 100, 100)
+                                }
                             }
                         }
-                        SidebarAction::Mute if state.active_muted => {
-                            if is_hover {
-                                argb(255, 252, 165, 165)
-                            } else {
-                                argb(255, 248, 113, 113)
+                    } else {
+                        match item.action {
+                            SidebarAction::AdBlock if state.adblock_enabled => {
+                                if is_hover {
+                                    argb(255, 134, 239, 172)
+                                } else {
+                                    argb(255, 34, 197, 94)
+                                }
                             }
-                        }
-                        _ => {
-                            if is_hover {
-                                argb(255, 74, 222, 128)
-                            } else {
-                                argb(255, 148, 163, 184)
+                            SidebarAction::Mute if state.active_muted => {
+                                if is_hover {
+                                    argb(255, 252, 165, 165)
+                                } else {
+                                    argb(255, 248, 113, 113)
+                                }
+                            }
+                            SidebarAction::ThemeToggle => {
+                                if is_hover {
+                                    argb(255, 253, 224, 71)
+                                } else {
+                                    argb(255, 250, 204, 21)
+                                }
+                            }
+                            _ => {
+                                if is_hover {
+                                    argb(255, 74, 222, 128)
+                                } else {
+                                    argb(255, 148, 163, 184)
+                                }
                             }
                         }
                     };
-                    let lift = if is_hover { -s } else { 0.0 };
+                    let lift = if is_pressed {
+                        0.4 * s
+                    } else if is_hover && !light {
+                        -s
+                    } else {
+                        0.0
+                    };
                     draw_util_icon(gfx, item.action, cx, cy + lift, s, icon_col, state);
                 }
             }
         }
 
+        // Draw scrollable 8-app drawer strictly clipped inside `[vp.top, vp.bottom]`
+        if drawer_open && vp.bottom > vp.top {
+            GdipSetClipRectI(gfx, 0, vp.top, w, vp.bottom - vp.top, CombineModeReplace);
+
+            // Subtle unfolding panel backdrop behind apps
+            if panel_sample.opacity > 0.01 {
+                let panel_w = 44.0 * s;
+                let panel_x = (w as f32 - panel_w) * 0.5;
+                let visible_h = vp.content_h.min(vp.bottom - vp.top) as f32;
+                let panel_y = vp.top as f32 + panel_sample.offset_y * s;
+                let panel_h = visible_h * panel_sample.scale_y;
+                if panel_h > 2.0 {
+                    if light {
+                        let a = (255.0 * panel_sample.opacity).round() as u8;
+                        fill_round_rect(
+                            gfx,
+                            panel_x,
+                            panel_y,
+                            panel_w,
+                            panel_h,
+                            16.0 * s,
+                            argb(a, 247, 247, 247),
+                        );
+                        stroke_round_rect(
+                            gfx,
+                            RectF {
+                                X: panel_x,
+                                Y: panel_y,
+                                Width: panel_w,
+                                Height: panel_h,
+                            },
+                            16.0 * s,
+                            argb((180.0 * panel_sample.opacity).round() as u8, 229, 229, 229),
+                            1.0,
+                        );
+                    } else {
+                        let panel_alpha = (10.0 * panel_sample.opacity).round() as u8;
+                        if panel_alpha > 0 {
+                            fill_round_rect(
+                                gfx,
+                                panel_x,
+                                panel_y,
+                                panel_w,
+                                panel_h,
+                                14.0 * s,
+                                argb(panel_alpha, 255, 255, 255),
+                            );
+                        }
+                    }
+                }
+            }
+
+            for item in items {
+                let SidebarAction::App(app) = item.action else {
+                    continue;
+                };
+                if item.rect.y + item.rect.h < vp.top || item.rect.y > vp.bottom {
+                    continue;
+                }
+
+                let idx = app.index();
+                let sample = sample_unfold_item(elapsed_ms, idx, reduced_motion);
+                if sample.opacity <= 0.005 {
+                    continue;
+                }
+
+                let is_hover = hover == Some(item.action);
+                let is_pressed = pressed == Some(item.action);
+                let rx = item.rect.x as f32;
+                let ry = item.rect.y as f32;
+                let rw = item.rect.w as f32;
+                let rh = item.rect.h as f32;
+                let cx = rx + rw * 0.5;
+
+                let active = state.active == Some(app);
+                let loaded = state.loaded[idx];
+                let sleeping = state.sleeping[idx];
+                let audio = state.audio[idx];
+
+                let press_scale = if is_pressed { 0.98 } else { 1.0 };
+                let hover_lift = if is_pressed {
+                    0.0
+                } else if is_hover {
+                    -s
+                } else {
+                    0.0
+                };
+                let top_anchor_y = ry + sample.offset_y * s + hover_lift;
+                let draw_cy = top_anchor_y + (rh * 0.5) * sample.scale;
+
+                if light {
+                    // Airbnb SiteHeader pattern:
+                    // - Unselected hover: flat #F7F7F7 (or white subtle contrast inside #F7F7F7 rail)
+                    // - Active or Pressed: full .surface-tactile (#F7F7F7 -> #FFFFFF, #E5E5E5, multi-layer shadows)
+                    let pill_sz = (36.0 * s) * sample.scale;
+                    let pill_x = cx - pill_sz * 0.5;
+                    let pill_y = draw_cy - pill_sz * 0.5;
+                    if active || is_pressed {
+                        let t_state = if is_pressed {
+                            TactileState::Pressed
+                        } else if is_hover {
+                            TactileState::Hover
+                        } else {
+                            TactileState::Normal
+                        };
+                        draw_airbnb_tactile_surface(
+                            gfx,
+                            pill_x,
+                            pill_y,
+                            pill_sz,
+                            pill_sz,
+                            pill_sz * 0.5,
+                            t_state,
+                            s,
+                            sample.opacity,
+                        );
+                    } else if is_hover {
+                        // Subtle off-white hover lift against the #F7F7F7 app rail
+                        fill_round_rect(
+                            gfx,
+                            pill_x,
+                            pill_y,
+                            pill_sz,
+                            pill_sz,
+                            pill_sz * 0.5,
+                            argb((220.0 * sample.opacity).round() as u8, 255, 255, 255),
+                        );
+                    }
+                }
+
+                let base_sz = if light {
+                    if active || is_hover {
+                        23.5 * s
+                    } else {
+                        22.5 * s
+                    }
+                } else if is_hover {
+                    26.5 * s
+                } else {
+                    25.0 * s
+                };
+                let icon_sz = base_sz * sample.scale * press_scale;
+
+                if active {
+                    let bar_alpha = (255.0 * sample.opacity).round() as u8;
+                    let bar_col = if light {
+                        argb(bar_alpha, 22, 163, 74)
+                    } else {
+                        argb(bar_alpha, 34, 197, 94)
+                    };
+                    fill_round_rect(
+                        gfx,
+                        0.0,
+                        draw_cy - 8.5 * s,
+                        3.0 * s,
+                        17.0 * s,
+                        1.5 * s,
+                        bar_col,
+                    );
+                }
+
+                let base_alpha = if active || loaded {
+                    if sleeping && !active {
+                        0.78
+                    } else {
+                        1.0
+                    }
+                } else if is_hover {
+                    0.98
+                } else if light {
+                    0.78
+                } else {
+                    0.64
+                };
+                draw_brand_icon(gfx, app, cx, draw_cy, icon_sz, base_alpha * sample.opacity);
+
+                let dot_rgb = if audio {
+                    Some((56, 189, 248))
+                } else if loaded && sleeping {
+                    Some((167, 139, 250))
+                } else if loaded || active {
+                    Some((34, 197, 94))
+                } else {
+                    None
+                };
+                if let Some((dr, dg, db)) = dot_rgb {
+                    let da = (255.0 * sample.opacity).round() as u8;
+                    let dot_r = 3.6 * s * sample.scale * press_scale;
+                    let dx = cx + icon_sz * 0.40;
+                    let dy = draw_cy + icon_sz * 0.40;
+                    let cutout = if light {
+                        argb(da, 255, 255, 255)
+                    } else {
+                        argb(da, 17, 22, 34)
+                    };
+                    fill_circle(gfx, dx, dy, dot_r + 1.3 * s, cutout);
+                    fill_circle(gfx, dx, dy, dot_r, argb(da, dr, dg, db));
+                }
+
+                if state.unread[idx] > 0 {
+                    let ba = (255.0 * sample.opacity).round() as u8;
+                    let bh = 14.0 * s;
+                    let bw = if state.unread[idx] > 9 {
+                        20.0 * s
+                    } else {
+                        14.0 * s
+                    };
+                    let bx = rx + rw - bw + 3.0 * s;
+                    let by = top_anchor_y - 1.5 * s;
+                    fill_round_rect(gfx, bx, by, bw, bh, bh * 0.5, argb(ba, 239, 68, 68));
+                }
+            }
+
+            // Thin subtle scrollbar indicator on right edge when compact window needs scrolling
+            if vp.max_scroll > 0 && vp.content_h > 0 {
+                let vp_h = (vp.bottom - vp.top) as f32;
+                let thumb_h = ((vp_h * vp_h) / vp.content_h as f32).clamp(18.0 * s, vp_h);
+                let scroll_ratio = vp.scroll_y as f32 / vp.max_scroll as f32;
+                let thumb_y = vp.top as f32 + (vp_h - thumb_h) * scroll_ratio;
+                let thumb_w = (2.2 * s).max(2.0);
+                let thumb_col = if light {
+                    argb(120, 180, 180, 180)
+                } else {
+                    argb(72, 148, 163, 184)
+                };
+                fill_round_rect(
+                    gfx,
+                    w as f32 - thumb_w - 2.0 * s,
+                    thumb_y,
+                    thumb_w,
+                    thumb_h,
+                    thumb_w * 0.5,
+                    thumb_col,
+                );
+            }
+
+            GdipResetClip(gfx);
+        }
+
         GdipDeleteGraphics(gfx);
     }
 
-    // Phase 2: Crisp ClearType GDI text (badges + borderless RAM readout)
-    let badge_font = create_ui_font((10.0 * s).round() as i32, FW_BOLD);
-    let ram_font = create_ui_font((10.5 * s).round() as i32, FW_BOLD);
+    // Phase 2: Crisp ClearType GDI text (clipped unread badges + unclipped RAM readout)
+    let badge_font = create_ui_font((9.8 * s).round() as i32, FW_BOLD);
+    let ram_font = create_ui_font((9.8 * s).round() as i32, FW_BOLD);
 
-    for item in &items {
-        match item.action {
-            SidebarAction::App(app) => {
-                let idx = app.index();
-                let count = state.unread[idx];
-                if count > 0 {
-                    let sample = sample_unfold_item(elapsed_ms, idx, reduced_motion);
-                    if sample.opacity < 0.35 {
-                        continue;
-                    }
-                    let label = if count > 99 {
-                        "99+".to_string()
-                    } else {
-                        count.to_string()
-                    };
-                    let bh = (14.5 * s).round() as i32;
-                    let bw = if count > 9 {
-                        (20.5 * s).round() as i32
-                    } else {
-                        (14.5 * s).round() as i32
-                    };
-                    let badge_rc = HitRect {
-                        x: item.rect.x + item.rect.w - bw + (3.0 * s).round() as i32,
-                        y: item.rect.y
-                            + (sample.offset_y * s).round() as i32
-                            - (2.0 * s).round() as i32,
-                        w: bw,
-                        h: bh,
-                    };
-                    draw_gdi_text(
-                        hdc,
-                        &label,
-                        badge_rc,
-                        badge_font,
-                        gdi_rgb(255, 255, 255),
-                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                    );
-                }
+    if drawer_open && vp.bottom > vp.top {
+        let saved = SaveDC(hdc);
+        IntersectClipRect(hdc, 0, vp.top, w, vp.bottom);
+        for item in items {
+            let SidebarAction::App(app) = item.action else {
+                continue;
+            };
+            let idx = app.index();
+            let count = state.unread[idx];
+            if count == 0 || item.rect.y + item.rect.h < vp.top || item.rect.y > vp.bottom {
+                continue;
             }
-            SidebarAction::TrimRam => {
-                let ram_label = format!("{}M", state.ram_mb.round().max(1.0) as u64);
-                let text_col = if hover == Some(SidebarAction::TrimRam) {
-                    gdi_rgb(74, 222, 128)
-                } else {
-                    gdi_rgb(125, 211, 252)
-                };
-                draw_gdi_text(
-                    hdc,
-                    &ram_label,
-                    item.rect,
-                    ram_font,
-                    text_col,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                );
+            let sample = sample_unfold_item(elapsed_ms, idx, reduced_motion);
+            if sample.opacity < 0.35 {
+                continue;
             }
-            _ => {}
+            let label = if count > 99 {
+                "99+".to_string()
+            } else {
+                count.to_string()
+            };
+            let bh = (14.0 * s).round() as i32;
+            let bw = if count > 9 {
+                (20.0 * s).round() as i32
+            } else {
+                (14.0 * s).round() as i32
+            };
+            let badge_rc = HitRect {
+                x: item.rect.x + item.rect.w - bw + (3.0 * s).round() as i32,
+                y: item.rect.y
+                    + (sample.offset_y * s).round() as i32
+                    - (1.5 * s).round() as i32,
+                w: bw,
+                h: bh,
+            };
+            draw_gdi_text(
+                hdc,
+                &label,
+                badge_rc,
+                badge_font,
+                gdi_rgb(255, 255, 255),
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
         }
+        RestoreDC(hdc, saved);
+    }
+
+    if let Some(ram_item) = items.iter().find(|it| it.action == SidebarAction::TrimRam) {
+        let ram_label = format!("{}M", state.ram_mb.round().max(1.0) as u64);
+        let text_col = if light {
+            if hover == Some(SidebarAction::TrimRam) {
+                gdi_rgb(22, 163, 74)
+            } else {
+                gdi_rgb(34, 34, 34)
+            }
+        } else if hover == Some(SidebarAction::TrimRam) {
+            gdi_rgb(74, 222, 128)
+        } else {
+            gdi_rgb(125, 211, 252)
+        };
+        draw_gdi_text(
+            hdc,
+            &ram_label,
+            ram_item.rect,
+            ram_font,
+            text_col,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
     }
 
     DeleteObject(badge_font);
     DeleteObject(ram_font);
+    vp.scroll_y
 }
 
+fn welcome_card_description(app: AppId, loaded: bool, audio: bool) -> &'static str {
+    match app {
+        AppId::Zalo => {
+            if loaded {
+                "Đang chạy ngầm • Giữ đoạn chat & thông báo"
+            } else {
+                "Giữ nguyên đoạn chat & thông báo tin nhắn"
+            }
+        }
+        AppId::YouTube => {
+            if audio {
+                "Đang phát nhạc nền • Đã chặn quảng cáo"
+            } else if loaded {
+                "Đang mở • Tự giữ nhạc nền khi chuyển tab"
+            } else {
+                "Giữ nhạc nền khi đổi tab • Chặn quảng cáo"
+            }
+        }
+        AppId::Messenger => {
+            if loaded {
+                "Đang chạy ngầm • Chung phiên Facebook"
+            } else {
+                "Chung đăng nhập Facebook • Giữ đoạn chat"
+            }
+        }
+        AppId::Facebook => {
+            if loaded {
+                "Đang mở • Chặn quảng cáo • Ngủ 2p / đóng 5p"
+            } else {
+                "Chặn bài tài trợ • Tự ngủ 2p & đóng 5p"
+            }
+        }
+        AppId::Telegram => {
+            if loaded {
+                "Đang chạy ngầm • Web K siêu nhẹ & thông báo"
+            } else {
+                "Telegram Web K siêu nhẹ • Giữ thông báo"
+            }
+        }
+        AppId::Instagram => {
+            if loaded {
+                "Đang mở • Tự dừng Reels • Ngủ 2p / đóng 5p"
+            } else {
+                "Chặn bài tài trợ • Dừng Reels khi rời tab"
+            }
+        }
+        AppId::Gemini => {
+            if loaded {
+                "Đang mở • Chung Google • Giữ bản nháp AI"
+            } else {
+                "Chung tài khoản Google • Không tự hủy chat"
+            }
+        }
+        AppId::Sheets => {
+            if loaded {
+                "Đang mở • Mở file tại chỗ • Bảo toàn dữ liệu"
+            } else {
+                "Mở file cùng tab • Không tự đóng mất ô sửa"
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 unsafe fn paint_welcome(
     hdc: HDC,
     w: i32,
     h: i32,
     state: &NativeUiSnapshot,
     hover: Option<AppId>,
+    pressed: Option<AppId>,
     elapsed_ms: f32,
     reduced_motion: bool,
 ) {
     let s = state.scale.clamp(0.75, 3.0);
+    let light = state.light_theme;
     let cards = compute_welcome_cards(w, h, s);
-    let grid_top = cards[0].rect.y;
-    let grid_bottom = cards[2].rect.y + cards[2].rect.h;
-    let grid_left = cards[0].rect.x;
-    let grid_w = (cards[1].rect.x + cards[1].rect.w) - grid_left;
+    let grid_left = cards.iter().map(|c| c.rect.x).min().unwrap_or(0);
+    let grid_right = cards
+        .iter()
+        .map(|c| c.rect.x + c.rect.w)
+        .max()
+        .unwrap_or(w);
+    let grid_top = cards.iter().map(|c| c.rect.y).min().unwrap_or(0);
+    let grid_bottom = cards
+        .iter()
+        .map(|c| c.rect.y + c.rect.h)
+        .max()
+        .unwrap_or(h);
+    let grid_w = (grid_right - grid_left).max(1);
+    let vertical_cards = cards[0].vertical_layout;
 
     // Phase 1: GDI+ vectors & exact logos from Icon/ with top-down staggered unfold
     let mut gfx: *mut GpGraphics = null_mut();
@@ -2196,27 +3289,37 @@ unsafe fn paint_welcome(
     if !gfx.is_null() {
         GdipSetSmoothingMode(gfx, SmoothingModeAntiAlias);
 
-        let bg_rc = RectF {
-            X: 0.0,
-            Y: 0.0,
-            Width: w as f32,
-            Height: h as f32,
-        };
-        let mut bg_brush = null_mut();
-        GdipCreateLineBrushFromRect(
-            &bg_rc,
-            argb(255, 14, 20, 32),
-            argb(255, 9, 13, 22),
-            LinearGradientModeVertical,
-            WrapModeTileFlipXY,
-            &mut bg_brush,
-        );
-        if !bg_brush.is_null() {
-            GdipFillRectangle(gfx, bg_brush as *mut GpBrush, 0.0, 0.0, w as f32, h as f32);
-            GdipDeleteBrush(bg_brush as *mut GpBrush);
+        if light {
+            // Pure white Airbnb canvas (--color-bg-primary: #FFFFFF)
+            let mut bg_brush = null_mut();
+            GdipCreateSolidFill(argb(255, 255, 255, 255), &mut bg_brush);
+            if !bg_brush.is_null() {
+                GdipFillRectangle(gfx, bg_brush as *mut GpBrush, 0.0, 0.0, w as f32, h as f32);
+                GdipDeleteBrush(bg_brush as *mut GpBrush);
+            }
+        } else {
+            let bg_rc = RectF {
+                X: 0.0,
+                Y: 0.0,
+                Width: w as f32,
+                Height: h as f32,
+            };
+            let mut bg_brush = null_mut();
+            GdipCreateLineBrushFromRect(
+                &bg_rc,
+                argb(255, 14, 20, 32),
+                argb(255, 9, 13, 22),
+                LinearGradientModeVertical,
+                WrapModeTileFlipXY,
+                &mut bg_brush,
+            );
+            if !bg_brush.is_null() {
+                GdipFillRectangle(gfx, bg_brush as *mut GpBrush, 0.0, 0.0, w as f32, h as f32);
+                GdipDeleteBrush(bg_brush as *mut GpBrush);
+            }
         }
 
-        // Draw 4 interactive platform cards using exact Icon/ logos + Rule 1-2 stagger unfold
+        // Draw 8 interactive platform cards using exact Icon/ logos + Rule 1-2 stagger unfold
         for (idx, card) in cards.iter().enumerate() {
             let sample = sample_unfold_item(elapsed_ms, idx, reduced_motion);
             if sample.opacity <= 0.005 {
@@ -2224,22 +3327,9 @@ unsafe fn paint_welcome(
             }
 
             let is_hover = hover == Some(card.app);
+            let is_pressed = pressed == Some(card.app);
             let loaded = state.loaded[card.app.index()];
             let (ar, ag, ab) = app_accent_rgb(card.app);
-
-            let fill_alpha = ((if is_hover { 34.0 } else { 11.0 }) * sample.opacity).round() as u8;
-            let fill_col = if is_hover {
-                argb(fill_alpha, ar, ag, ab)
-            } else {
-                argb(fill_alpha, 255, 255, 255)
-            };
-            let border_col = if is_hover {
-                argb((170.0 * sample.opacity).round() as u8, ar, ag, ab)
-            } else if loaded {
-                argb((115.0 * sample.opacity).round() as u8, 34, 197, 94)
-            } else {
-                argb((22.0 * sample.opacity).round() as u8, 255, 255, 255)
-            };
 
             let base_w = card.rect.w as f32;
             let base_h = card.rect.h as f32;
@@ -2247,73 +3337,196 @@ unsafe fn paint_welcome(
             let rh = base_h * sample.scale;
             let rx = card.rect.x as f32 + (base_w - rw) * 0.5;
             let ry = card.rect.y as f32 + sample.offset_y * s;
+            let press_scale = if is_pressed { 0.98 } else { 1.0 };
 
-            fill_round_rect(gfx, rx, ry, rw, rh, 16.0 * s, fill_col);
-            stroke_round_rect(
-                gfx,
-                RectF {
-                    X: rx,
-                    Y: ry,
-                    Width: rw,
-                    Height: rh,
-                },
-                16.0 * s,
-                border_col,
-                if is_hover { 1.5 * s } else { 1.0 * s },
-            );
+            if light {
+                let t_state = if is_pressed {
+                    TactileState::Pressed
+                } else if is_hover {
+                    TactileState::Hover
+                } else {
+                    TactileState::Normal
+                };
+                draw_airbnb_tactile_surface(
+                    gfx,
+                    rx,
+                    ry,
+                    rw,
+                    rh,
+                    16.0 * s,
+                    t_state,
+                    s,
+                    sample.opacity,
+                );
+                if loaded {
+                    let nw = rw * press_scale;
+                    let nh = rh * press_scale;
+                    let nx = rx + (rw - nw) * 0.5;
+                    let ny = ry + (rh - nh) * 0.5;
+                    stroke_round_rect(
+                        gfx,
+                        RectF {
+                            X: nx,
+                            Y: ny,
+                            Width: nw,
+                            Height: nh,
+                        },
+                        16.0 * s * press_scale,
+                        argb((140.0 * sample.opacity).round() as u8, 22, 163, 74),
+                        1.2 * s,
+                    );
+                }
+            } else {
+                let fill_alpha =
+                    ((if is_hover { 34.0 } else { 11.0 }) * sample.opacity).round() as u8;
+                let fill_col = if is_hover {
+                    argb(fill_alpha, ar, ag, ab)
+                } else {
+                    argb(fill_alpha, 255, 255, 255)
+                };
+                let border_col = if is_hover {
+                    argb((170.0 * sample.opacity).round() as u8, ar, ag, ab)
+                } else if loaded {
+                    argb((115.0 * sample.opacity).round() as u8, 34, 197, 94)
+                } else {
+                    argb((22.0 * sample.opacity).round() as u8, 255, 255, 255)
+                };
 
-            // Exact logo from Icon/ directly on card (borderless — no clunky colored square behind it!)
-            let icon_cx = rx + 42.0 * s * sample.scale;
-            let icon_cy = ry + rh * 0.5;
-            let icon_sz = 38.0 * s * sample.scale;
+                fill_round_rect(gfx, rx, ry, rw, rh, 15.0 * s, fill_col);
+                stroke_round_rect(
+                    gfx,
+                    RectF {
+                        X: rx,
+                        Y: ry,
+                        Width: rw,
+                        Height: rh,
+                    },
+                    15.0 * s,
+                    border_col,
+                    if is_hover { 1.5 * s } else { 1.0 * s },
+                );
+            }
+
+            let (icon_cx, icon_cy, icon_sz) = if card.vertical_layout {
+                (
+                    rx + 32.0 * s * sample.scale,
+                    ry + 31.0 * s * sample.scale,
+                    32.0 * s * sample.scale * press_scale,
+                )
+            } else {
+                (
+                    rx + 34.0 * s * sample.scale,
+                    ry + rh * 0.5,
+                    32.0 * s * sample.scale * press_scale,
+                )
+            };
             draw_brand_icon(gfx, card.app, icon_cx, icon_cy, icon_sz, sample.opacity);
 
-            // Green status dot when loaded
             if loaded {
                 let da = (255.0 * sample.opacity).round() as u8;
-                let dot_r = 4.6 * s * sample.scale;
+                let dot_r = 4.2 * s * sample.scale * press_scale;
                 let dx = icon_cx + icon_sz * 0.38;
                 let dy = icon_cy + icon_sz * 0.38;
-                fill_circle(gfx, dx, dy, dot_r + 1.6 * s, argb(da, 14, 20, 32));
+                let cutout = if light {
+                    argb(da, 255, 255, 255)
+                } else {
+                    argb(da, 14, 20, 32)
+                };
+                fill_circle(gfx, dx, dy, dot_r + 1.5 * s, cutout);
                 fill_circle(gfx, dx, dy, dot_r, argb(da, 34, 197, 94));
             }
 
-            // Shortcut tag top-right of card
-            let k_w = 46.0 * s * sample.scale;
-            let k_h = 20.0 * s * sample.scale;
-            fill_round_rect(
-                gfx,
-                rx + rw - k_w - 14.0 * s,
-                ry + 14.0 * s,
-                k_w,
-                k_h,
-                6.0 * s,
-                argb((18.0 * sample.opacity).round() as u8, 255, 255, 255),
-            );
+            let k_w = 44.0 * s * sample.scale * press_scale;
+            let k_h = 19.0 * s * sample.scale * press_scale;
+            let kx = rx + rw - k_w - 12.0 * s;
+            let ky = ry + 12.0 * s;
+            if light {
+                fill_round_rect(
+                    gfx,
+                    kx,
+                    ky,
+                    k_w,
+                    k_h,
+                    k_h * 0.5,
+                    argb((255.0 * sample.opacity).round() as u8, 247, 247, 247),
+                );
+                stroke_round_rect(
+                    gfx,
+                    RectF {
+                        X: kx,
+                        Y: ky,
+                        Width: k_w,
+                        Height: k_h,
+                    },
+                    k_h * 0.5,
+                    argb((255.0 * sample.opacity).round() as u8, 229, 229, 229),
+                    1.0,
+                );
+            } else {
+                fill_round_rect(
+                    gfx,
+                    kx,
+                    ky,
+                    k_w,
+                    k_h,
+                    6.0 * s,
+                    argb((18.0 * sample.opacity).round() as u8, 255, 255, 255),
+                );
+            }
         }
 
         GdipDeleteGraphics(gfx);
     }
 
     // Phase 2: Crisp ClearType Vietnamese Typography
-    let title_font = create_ui_font((28.0 * s).round() as i32, FW_BOLD);
-    let card_title_font = create_ui_font((17.0 * s).round() as i32, FW_BOLD);
-    let card_desc_font = create_ui_font((12.5 * s).round() as i32, FW_NORMAL);
-    let tag_font = create_ui_font((11.0 * s).round() as i32, FW_SEMIBOLD);
-    let hint_font = create_ui_font((12.0 * s).round() as i32, FW_NORMAL);
+    let title_font = create_ui_font(
+        (if vertical_cards { 28.0 } else { 22.0 } * s).round() as i32,
+        FW_BOLD,
+    );
+    let card_title_font = create_ui_font((15.5 * s).round() as i32, FW_BOLD);
+    let card_desc_font = create_ui_font((11.8 * s).round() as i32, FW_NORMAL);
+    let tag_font = create_ui_font((10.5 * s).round() as i32, FW_SEMIBOLD);
+    let hint_font = create_ui_font((11.5 * s).round() as i32, FW_NORMAL);
+
+    let title_col = if light {
+        gdi_rgb(34, 34, 34)
+    } else {
+        gdi_rgb(241, 245, 249)
+    };
+    let card_title_col = if light {
+        gdi_rgb(34, 34, 34)
+    } else {
+        gdi_rgb(248, 250, 252)
+    };
+    let card_desc_col = if light {
+        gdi_rgb(113, 113, 113)
+    } else {
+        gdi_rgb(148, 163, 184)
+    };
+    let tag_col = if light {
+        gdi_rgb(113, 113, 113)
+    } else {
+        gdi_rgb(148, 163, 184)
+    };
+    let hint_col = if light {
+        gdi_rgb(113, 113, 113)
+    } else {
+        gdi_rgb(100, 116, 139)
+    };
 
     let header_title_rc = HitRect {
         x: grid_left,
-        y: (grid_top - (64.0 * s).round() as i32).max((20.0 * s).round() as i32),
+        y: (grid_top - (if vertical_cards { 62.0 } else { 44.0 } * s).round() as i32)
+            .max((14.0 * s).round() as i32),
         w: grid_w,
-        h: (38.0 * s).round() as i32,
+        h: (36.0 * s).round() as i32,
     };
     draw_gdi_text(
         hdc,
         "Social Lite",
         header_title_rc,
         title_font,
-        gdi_rgb(241, 245, 249),
+        title_col,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
     );
 
@@ -2324,84 +3537,73 @@ unsafe fn paint_welcome(
         }
         let dy = (sample.offset_y * s).round() as i32;
         let loaded = state.loaded[card.app.index()];
-        let text_left = card.rect.x + (80.0 * s).round() as i32;
-        let text_w = (card.rect.w - (96.0 * s).round() as i32).max(40);
-
-        let name_rc = HitRect {
-            x: text_left,
-            y: card.rect.y + dy + (18.0 * s).round() as i32,
-            w: text_w - (52.0 * s).round() as i32,
-            h: (24.0 * s).round() as i32,
-        };
-        draw_gdi_text(
-            hdc,
-            card.app.name(),
-            name_rc,
-            card_title_font,
-            gdi_rgb(248, 250, 252),
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-        );
+        let desc = welcome_card_description(card.app, loaded, state.audio[idx]);
 
         let key_rc = HitRect {
-            x: card.rect.x + card.rect.w - (60.0 * s).round() as i32,
-            y: card.rect.y + dy + (14.0 * s).round() as i32,
-            w: (46.0 * s).round() as i32,
-            h: (20.0 * s).round() as i32,
+            x: card.rect.x + card.rect.w - (56.0 * s).round() as i32,
+            y: card.rect.y + dy + (12.0 * s).round() as i32,
+            w: (44.0 * s).round() as i32,
+            h: (19.0 * s).round() as i32,
         };
         draw_gdi_text(
             hdc,
             &format!("Ctrl+{}", idx + 1),
             key_rc,
             tag_font,
-            gdi_rgb(148, 163, 184),
+            tag_col,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
 
-        let desc = match card.app {
-            AppId::Zalo => {
-                if loaded {
-                    "Đang chạy ngầm • Giữ nguyên đoạn chat & thông báo"
-                } else {
-                    "Bật lên sẽ giữ nguyên đoạn chat & thông báo"
-                }
-            }
-            AppId::YouTube => {
-                if state.audio[idx] {
-                    "Đang phát nhạc nền • Đã bật chặn quảng cáo YouTube"
-                } else if loaded {
-                    "Đang mở • Tự giữ nhạc nền khi chuyển sang Facebook/Zalo"
-                } else {
-                    "Giữ nhạc nền khi đổi tab • Chặn quảng cáo"
-                }
-            }
-            AppId::Messenger => {
-                if loaded {
-                    "Đang chạy ngầm • Dùng chung phiên Facebook"
-                } else {
-                    "Dùng chung đăng nhập Facebook • Giữ đoạn chat"
-                }
-            }
-            AppId::Facebook => {
-                if loaded {
-                    "Đang mở • Chặn bài tài trợ • Tự ngủ 2p / tự đóng 5p"
-                } else {
-                    "Chặn bài tài trợ • Tự ngủ 2p & tự đóng 5p"
-                }
-            }
+        let (name_rc, desc_rc) = if card.vertical_layout {
+            let pad = (16.0 * s).round() as i32;
+            let text_w = (card.rect.w - pad * 2).max(40);
+            (
+                HitRect {
+                    x: card.rect.x + pad,
+                    y: card.rect.y + dy + (56.0 * s).round() as i32,
+                    w: text_w,
+                    h: (22.0 * s).round() as i32,
+                },
+                HitRect {
+                    x: card.rect.x + pad,
+                    y: card.rect.y + dy + (81.0 * s).round() as i32,
+                    w: text_w,
+                    h: (42.0 * s).round() as i32,
+                },
+            )
+        } else {
+            let text_left = card.rect.x + (64.0 * s).round() as i32;
+            let text_w = (card.rect.w - (76.0 * s).round() as i32).max(40);
+            (
+                HitRect {
+                    x: text_left,
+                    y: card.rect.y + dy + (12.0 * s).round() as i32,
+                    w: (text_w - (48.0 * s).round() as i32).max(32),
+                    h: (22.0 * s).round() as i32,
+                },
+                HitRect {
+                    x: text_left,
+                    y: card.rect.y + dy + (37.0 * s).round() as i32,
+                    w: text_w,
+                    h: (card.rect.h - (44.0 * s).round() as i32).max(20),
+                },
+            )
         };
 
-        let desc_rc = HitRect {
-            x: text_left,
-            y: card.rect.y + dy + (48.0 * s).round() as i32,
-            w: text_w,
-            h: (54.0 * s).round() as i32,
-        };
+        draw_gdi_text(
+            hdc,
+            card.app.name(),
+            name_rc,
+            card_title_font,
+            card_title_col,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
         draw_gdi_text(
             hdc,
             desc,
             desc_rc,
             card_desc_font,
-            gdi_rgb(148, 163, 184),
+            card_desc_col,
             DT_LEFT | DT_WORDBREAK,
         );
     }
@@ -2411,16 +3613,17 @@ unsafe fn paint_welcome(
         let pdy = (hint_sample.offset_y * s).round() as i32;
         let hint_rc = HitRect {
             x: grid_left,
-            y: grid_bottom + pdy + (22.0 * s).round() as i32,
+            y: (grid_bottom + pdy + (16.0 * s).round() as i32)
+                .min(h - (28.0 * s).round() as i32),
             w: grid_w,
-            h: (24.0 * s).round() as i32,
+            h: (22.0 * s).round() as i32,
         };
         draw_gdi_text(
             hdc,
-            "Mẹo: Bấm logo quạt góc trên để đóng/mở sổ app  •  Chuột phải icon để đóng về 0 MB  •  Alt + X để ẩn/hiện",
+            "Mẹo: Chuột phải icon để đóng về 0 MB  •  Bấm nút ☀/🌙 để đổi Sáng/Tối  •  Alt + X để ẩn/hiện",
             hint_rc,
             hint_font,
-            gdi_rgb(100, 116, 139),
+            hint_col,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
     }
@@ -2441,6 +3644,7 @@ mod tests {
         for drawer_open in [true, false] {
             for (logical_h, scale) in [
                 (520.0f32, 1.0f32),
+                (600.0, 1.0),
                 (820.0, 1.0),
                 (820.0, 1.25),
                 (820.0, 1.5),
@@ -2448,22 +3652,43 @@ mod tests {
             ] {
                 let w = (SIDEBAR_LOGICAL_WIDTH as f32 * scale).round() as i32;
                 let h = (logical_h * scale).round() as i32;
-                let items = compute_sidebar_items(w, h, scale, drawer_open);
-                assert_eq!(items.len(), if drawer_open { 11 } else { 7 });
+                let layout = compute_sidebar_layout(w, h, scale, drawer_open, 0);
+                let expected = if drawer_open {
+                    AppId::COUNT + 9
+                } else {
+                    9
+                };
+                assert_eq!(layout.items.len(), expected);
 
-                for (i, a) in items.iter().enumerate() {
-                    assert!(a.rect.x >= 0 && a.rect.x + a.rect.w <= w);
-                    assert!(a.rect.y >= 0 && a.rect.y + a.rect.h <= h);
-                    for b in items.iter().skip(i + 1) {
-                        let overlaps_x =
-                            a.rect.x < b.rect.x + b.rect.w && b.rect.x < a.rect.x + a.rect.w;
-                        let overlaps_y =
-                            a.rect.y < b.rect.y + b.rect.h && b.rect.y < a.rect.y + a.rect.h;
+                let vp = layout.apps_viewport;
+                let hit_rects: Vec<(SidebarAction, HitRect)> = layout
+                    .items
+                    .iter()
+                    .filter_map(|it| match it.action {
+                        SidebarAction::App(_) => it
+                            .rect
+                            .intersect_vertical(vp.top, vp.bottom)
+                            .map(|r| (it.action, r)),
+                        _ => Some((it.action, it.rect)),
+                    })
+                    .collect();
+
+                for (i, (_, a)) in hit_rects.iter().enumerate() {
+                    assert!(a.x >= 0 && a.x + a.w <= w);
+                    assert!(a.y >= 0 && a.y + a.h <= h);
+                    for (_, b) in hit_rects.iter().skip(i + 1) {
+                        let overlaps_x = a.x < b.x + b.w && b.x < a.x + a.w;
+                        let overlaps_y = a.y < b.y + b.h && b.y < a.y + a.h;
                         assert!(
                             !(overlaps_x && overlaps_y),
                             "Sidebar items overlapped (open={drawer_open}) at height {logical_h}, scale {scale}"
                         );
                     }
+                }
+
+                // Default height (820) must display all 8 icons without needing scroll
+                if drawer_open && logical_h >= 820.0 {
+                    assert_eq!(vp.max_scroll, 0);
                 }
             }
         }
@@ -2471,12 +3696,20 @@ mod tests {
 
     #[test]
     fn test_welcome_cards_layout_and_hit_testing() {
-        for (w, h, scale) in [(500, 520, 1.0f32), (1222, 820, 1.0), (1800, 1100, 1.5)] {
+        for (w, h, scale) in [
+            (500, 520, 1.0f32),
+            (760, 640, 1.0),
+            (1222, 820, 1.0),
+            (1800, 1100, 1.5),
+        ] {
             let cards = compute_welcome_cards(w, h, scale);
+            assert_eq!(cards.len(), AppId::COUNT);
             for (i, a) in cards.iter().enumerate() {
                 let cx = a.rect.x + a.rect.w / 2;
                 let cy = a.rect.y + a.rect.h / 2;
                 assert!(a.rect.contains(cx, cy));
+                assert!(a.rect.x >= 0 && a.rect.x + a.rect.w <= w);
+                assert!(a.rect.y >= 0 && a.rect.y + a.rect.h <= h);
                 for b in cards.iter().skip(i + 1) {
                     let overlaps_x =
                         a.rect.x < b.rect.x + b.rect.w && b.rect.x < a.rect.x + a.rect.w;
@@ -2566,6 +3799,10 @@ mod tests {
             ICON_YOUTUBE_PNG,
             ICON_MESSENGER_PNG,
             ICON_FACEBOOK_PNG,
+            ICON_TELEGRAM_PNG,
+            ICON_INSTAGRAM_PNG,
+            ICON_GEMINI_PNG,
+            ICON_SHEETS_PNG,
             ICON_HUB_BLADES_PNG,
         ] {
             assert!(bytes.len() > 256);

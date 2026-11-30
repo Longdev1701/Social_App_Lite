@@ -1,4 +1,6 @@
 use lite_core::adblock;
+use lite_core::config::TrackingPreventionLevel;
+use lite_core::webview as core_webview;
 use lite_core::{extract_url_host, host_matches_any};
 use tao::event_loop::EventLoopProxy;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -12,7 +14,7 @@ use webview2_com::{
     IsDocumentPlayingAudioChangedEventHandler, PermissionRequestedEventHandler,
     TrySuspendCompletedHandler,
 };
-use windows::core::{Interface, PWSTR};
+use windows::core::{Interface, HSTRING, PWSTR};
 use windows::Win32::Foundation::BOOL;
 use windows::Win32::System::WinRT::EventRegistrationToken;
 use wry::{WebView, WebViewExtWindows};
@@ -32,12 +34,16 @@ pub fn attach_com_handlers(
     webview: &WebView,
     app: AppId,
     generation: u64,
+    tracking: TrackingPreventionLevel,
     proxy: EventLoopProxy<UserEvent>,
 ) {
     let controller = webview.controller();
     let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
         return;
     };
+
+    // 0. Lean WebView2 COM settings & profile (SmartScreen off, Autofill/Password off, HostObjects off, Tracking Prevention)
+    core_webview::apply_lean_settings(&core, tracking);
 
     // 1. Native network-level AdBlock (blocks googlesyndication, doubleclick, adtima, trackers)
     adblock::attach_network_adblock(&core);
@@ -138,6 +144,29 @@ pub fn current_url(webview: &WebView) -> Option<String> {
     None
 }
 
+/// Navigates an existing WebView2 instance in-place via COM `Navigate()` (used for Google Sheets
+/// spreadsheet links that otherwise call `window.open(..., "_blank")`).
+pub fn navigate(webview: &WebView, url: &str) {
+    let controller = webview.controller();
+    if let Ok(core) = unsafe { controller.CoreWebView2() } {
+        let wide = HSTRING::from(url);
+        let _ = unsafe { core.Navigate(&wide) };
+    }
+}
+
+/// Navigates back one entry in the WebView2 history stack if possible (helpful after opening a
+/// Google Sheet file in-place to return to the Sheets home list).
+pub fn go_back(webview: &WebView) -> bool {
+    let controller = webview.controller();
+    if let Ok(core) = unsafe { controller.CoreWebView2() } {
+        let mut can_back = BOOL(0);
+        if unsafe { core.CanGoBack(&mut can_back) }.is_ok() && can_back.as_bool() {
+            return unsafe { core.GoBack() }.is_ok();
+        }
+    }
+    false
+}
+
 /// Synchronizes live JS cosmetic adblock state without forcing a page reload.
 pub fn sync_adblock_js(webview: &WebView, enabled: bool) {
     let js = format!("window.__slSetAdBlock && window.__slSetAdBlock({});", enabled);
@@ -149,11 +178,7 @@ pub fn is_playing_audio(webview: &WebView) -> bool {
     let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
         return false;
     };
-    let Ok(wv8) = core.cast::<ICoreWebView2_8>() else {
-        return false;
-    };
-    let mut playing = BOOL(0);
-    unsafe { wv8.IsDocumentPlayingAudio(&mut playing).is_ok() && playing.as_bool() }
+    core_webview::is_core_playing_audio(&core)
 }
 
 pub fn is_muted(webview: &WebView) -> bool {

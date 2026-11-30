@@ -16,13 +16,17 @@ use std::time::{Duration, Instant};
 
 use apps::{AppId, ALLOWED_ALL_IDB_DOMAINS};
 use lite_core::adblock;
+use lite_core::config::{
+    build_browser_args, AppConfig, BrowserArgsProfile, TrackingPreventionLevel,
+};
 use lite_core::updater::{self, ReleaseInfo, UpdateConfig};
 use lite_core::{
-    acquire_single_instance_mutex, cleanup_user_data, ensure_ntfs_compression_async,
-    get_dir_size_bytes, get_total_ram_mb, is_startup_enabled, load_app_icon,
-    open_in_default_browser, parse_unread_count, remove_tray_icon, setup_tray_icon,
-    show_tray_balloon, show_webview2_missing_dialog, to_wide, toggle_startup,
-    trim_all_processes_memory, update_tray_tooltip, CleanupMode,
+    acquire_single_instance_mutex, apply_window_titlebar_theme, cleanup_user_data,
+    ensure_ntfs_compression_async, get_dir_size_bytes, get_total_ram_mb, is_startup_enabled,
+    load_app_icon, open_folder_in_explorer, open_in_default_browser, parse_unread_count,
+    remove_tray_icon, set_all_processes_efficiency_mode, setup_tray_icon, show_tray_balloon,
+    show_webview2_missing_dialog, to_wide, toggle_startup, trim_all_processes_memory,
+    update_tray_tooltip, CleanupMode,
 };
 use sidebar::{NativeChrome, NativeUiSnapshot, SIDEBAR_LOGICAL_WIDTH};
 use tao::dpi::LogicalSize;
@@ -36,20 +40,22 @@ use wry::{
     WebViewExtWindows,
 };
 
-use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, RegisterHotKey, SetFocus, UnregisterHotKey, MOD_ALT, VK_CONTROL, VK_F5,
+    GetKeyState, RegisterHotKey, SetFocus, UnregisterHotKey, MOD_ALT, VK_CONTROL, VK_F5, VK_MENU,
+    VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallWindowProcW, CreatePopupMenu, DestroyMenu, GetClientRect, GetCursorPos,
     IsIconic, MessageBoxW, PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow,
     SetWindowLongPtrW, ShowWindow, TrackPopupMenu, GWLP_WNDPROC, ICON_BIG, ICON_SMALL, IDYES,
-    MB_ICONERROR, MB_ICONINFORMATION, MB_YESNO, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SW_HIDE, SW_RESTORE, SW_SHOW,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONUP, WM_NULL,
-    WM_RBUTTONUP, WM_SETICON, WM_USER, WNDPROC,
+    MB_ICONERROR, MB_ICONINFORMATION, MB_YESNO, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
+    MF_STRING, MF_UNCHECKED, SW_HIDE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_RETURNCMD, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_SETICON, WM_USER,
+    WNDPROC,
 };
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum UserEvent {
     ToggleWindow,
     ShowWindow,
@@ -57,10 +63,18 @@ pub enum UserEvent {
     UnloadTab(AppId),
     UnloadAllInactive,
     ReloadActiveTab,
+    GoBackActiveTab,
+    OpenActiveInBrowser,
+    NavigateInPlace(AppId, u64, String),
     ToggleActiveMute,
     ToggleGlobalMute,
     ToggleAdBlock,
     ToggleYouTubeBgAudio,
+    ToggleUiTheme,
+    ToggleDisableGpu,
+    ToggleLowRamMode,
+    ToggleStrictTracking,
+    OpenConfigFolder,
     SleepInactiveTabs,
     TrimRamNow,
     CleanDiskStorage,
@@ -82,7 +96,8 @@ const APP_NAME: &str = "Social Lite";
 const STARTUP_REG_NAME: &str = "SocialLite";
 const SINGLE_INSTANCE_MUTEX: &str = "Local\\SocialLiteHubSingleInstanceMutex";
 const WAKE_INSTANCE_MSG: &str = "WM_SHOW_SOCIALLITE_INSTANCE";
-const AUTO_CACHE_CLEAN_THRESHOLD_BYTES: u64 = 350 * 1024 * 1024; // 350 MB across 4 platforms
+const AUTO_CACHE_CLEAN_THRESHOLD_BYTES: u64 = 750 * 1024 * 1024; // 750 MB across 8 platforms
+const TRAY_IDLE_TOOLTIP: &str = "Social Lite (8 nền tảng All-in-One) - Alt + X";
 
 const UPDATE_CONFIG: UpdateConfig = UpdateConfig {
     asset_name: "social-lite.exe",
@@ -95,10 +110,7 @@ const HOTKEY_ALT_X: i32 = 9002;
 const TRAY_UID: u32 = 1002;
 
 const IDM_TOGGLE: usize = 3001;
-const IDM_TAB_ZALO: usize = 3002;
-const IDM_TAB_YT: usize = 3003;
-const IDM_TAB_MSG: usize = 3004;
-const IDM_TAB_FB: usize = 3005;
+const IDM_TAB_BASE: usize = 3100;
 const IDM_YT_BG_AUDIO: usize = 3006;
 const IDM_GLOBAL_MUTE: usize = 3007;
 const IDM_ADBLOCK: usize = 3015;
@@ -107,6 +119,13 @@ const IDM_UNLOAD_INACTIVE: usize = 3016;
 const IDM_RAM_CLEAN: usize = 3009;
 const IDM_DISK_CLEAN: usize = 3010;
 const IDM_RELOAD: usize = 3011;
+const IDM_GO_BACK: usize = 3017;
+const IDM_OPEN_EXTERNAL: usize = 3018;
+const IDM_THEME_TOGGLE: usize = 3023;
+const IDM_OPT_DISABLE_GPU: usize = 3019;
+const IDM_OPT_LOW_RAM: usize = 3020;
+const IDM_OPT_STRICT_TRACK: usize = 3021;
+const IDM_OPT_CONFIG_DIR: usize = 3022;
 const IDM_UPDATE: usize = 3012;
 const IDM_STARTUP: usize = 3013;
 const IDM_EXIT: usize = 3014;
@@ -123,8 +142,18 @@ static IS_SPAWNING_WEBVIEW: AtomicBool = AtomicBool::new(false);
 static PENDING_TAB_SWITCH: AtomicU8 = AtomicU8::new(u8::MAX);
 static EVENT_PROXY: OnceLock<EventLoopProxy<UserEvent>> = OnceLock::new();
 static USER_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+static APP_DIR: OnceLock<PathBuf> = OnceLock::new();
+static CONFIG_PATH: OnceLock<PathBuf> = OnceLock::new();
+static APP_CONFIG: OnceLock<Mutex<AppConfig>> = OnceLock::new();
 static LATEST_UPDATE: Mutex<Option<ReleaseInfo>> = Mutex::new(None);
 static LAST_UPDATE_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+fn current_app_config() -> AppConfig {
+    APP_CONFIG
+        .get()
+        .and_then(|m| m.lock().ok().map(|g| g.clone()))
+        .unwrap_or_default()
+}
 
 /// Serializes rapid tab switches while a WebView2 controller is initializing on the UI thread
 /// (prevents nested Win32 modal-loop re-entrancy bugs and Z-order overlap).
@@ -138,24 +167,27 @@ pub fn request_tab_switch(target: AppId) {
     }
 }
 
-/// Exact Chromium args shared identically across every lazy-loaded child WebView.
-/// Passing the exact same arguments to all WebViews sharing one `WebContext` prevents WebView2
-/// environment-mismatch errors (`0x8007139F`).
-fn shared_browser_args() -> String {
-    [
-        "--renderer-process-limit=3",
-        "--disk-cache-size=62914560",
-        "--media-cache-size=41943040",
-        "--disable-background-networking",
-        "--disable-crash-reporter",
-        "--disable-component-update",
-        "--disable-domain-reliability",
-        "--disable-sync",
-        "--no-pings",
-        "--disable-features=Translate,OptimizationHints,MediaRouter",
-        "--enable-features=msWebView2BrowserHitTransparent",
-    ]
-    .join(" ")
+/// Spawns a fresh instance with `arg` and exits the current instance cleanly so Chromium
+/// environment flags (`--disable-gpu`, `--js-flags`, Tracking Prevention, `--clean-safe`)
+/// reload smoothly within ~1 second while preserving normal priority on the restarted process.
+fn restart_self_with_arg(
+    hwnd: HWND,
+    instance_mutex: HANDLE,
+    arg: &str,
+    control_flow: &mut ControlFlow,
+) {
+    set_all_processes_efficiency_mode(false);
+    if let Ok(exe) = env::current_exe() {
+        let _ = Command::new(exe).arg(arg).spawn();
+        unsafe {
+            let _ = UnregisterHotKey(hwnd, HOTKEY_ALT_X);
+            remove_tray_icon(hwnd, TRAY_UID);
+            if !instance_mutex.is_null() {
+                CloseHandle(instance_mutex);
+            }
+        }
+        *control_flow = ControlFlow::Exit;
+    }
 }
 
 fn client_physical_size(hwnd: HWND) -> (i32, i32) {
@@ -245,33 +277,35 @@ struct HubState {
     active: Option<AppId>,
     fullscreen: bool,
     last_ram_mb: f64,
+    light_theme: bool,
 }
 
 impl HubState {
-    fn new() -> Self {
+    fn new(light_theme: bool) -> Self {
         Self {
-            tabs: [
-                TabState::new(),
-                TabState::new(),
-                TabState::new(),
-                TabState::new(),
-            ],
-            // Strict On-Demand startup: 0/4 platforms loaded until the user clicks one!
+            tabs: std::array::from_fn(|_| TabState::new()),
+            // Strict On-Demand startup: 0/8 platforms loaded until the user clicks one!
             active: None,
             fullscreen: false,
             last_ram_mb: 0.0,
+            light_theme,
         }
     }
 
     fn any_playing_audio(&self) -> bool {
-        self.tabs.iter().any(|t| t.webview.is_some() && t.playing_audio)
+        self.tabs.iter().any(|t| {
+            t.webview
+                .as_ref()
+                .is_some_and(|wv| t.playing_audio || webview_com::is_playing_audio(wv))
+        })
     }
 
-    fn total_chat_unread(&self) -> (u32, u32) {
-        (
-            self.tabs[AppId::Zalo.index()].unread,
-            self.tabs[AppId::Messenger.index()].unread,
-        )
+    fn total_chat_unread(&self) -> u32 {
+        AppId::ALL
+            .into_iter()
+            .filter(|app| app.notify_balloon())
+            .map(|app| self.tabs[app.index()].unread)
+            .sum()
     }
 
     fn sync_chrome(&self, window: &Window, chrome: &NativeChrome) {
@@ -282,42 +316,22 @@ impl HubState {
 
         let snapshot = NativeUiSnapshot {
             active: self.active,
-            loaded: [
-                self.tabs[0].webview.is_some(),
-                self.tabs[1].webview.is_some(),
-                self.tabs[2].webview.is_some(),
-                self.tabs[3].webview.is_some(),
-            ],
-            sleeping: [
-                self.tabs[0].suspended,
-                self.tabs[1].suspended,
-                self.tabs[2].suspended,
-                self.tabs[3].suspended,
-            ],
-            audio: [
-                self.tabs[0].playing_audio,
-                self.tabs[1].playing_audio,
-                self.tabs[2].playing_audio,
-                self.tabs[3].playing_audio,
-            ],
-            unread: [
-                self.tabs[0].unread,
-                self.tabs[1].unread,
-                self.tabs[2].unread,
-                self.tabs[3].unread,
-            ],
+            loaded: std::array::from_fn(|i| self.tabs[i].webview.is_some()),
+            sleeping: std::array::from_fn(|i| self.tabs[i].suspended),
+            audio: std::array::from_fn(|i| self.tabs[i].playing_audio),
+            unread: std::array::from_fn(|i| self.tabs[i].unread),
             active_muted,
             adblock_enabled: adblock::is_adblock_enabled(),
             blocked_count: adblock::blocked_count(),
             ram_mb: self.last_ram_mb,
             scale: window.scale_factor() as f32,
+            light_theme: self.light_theme,
         };
         chrome.update_state(snapshot);
     }
 
     fn update_window_and_tray_title(&self, window: &Window, hwnd: HWND) {
-        let (zalo_unread, msg_unread) = self.total_chat_unread();
-        let total = zalo_unread + msg_unread;
+        let total = self.total_chat_unread();
         let win_title = if total > 0 {
             format!("({}) Social Lite", total)
         } else {
@@ -326,12 +340,14 @@ impl HubState {
         window.set_title(&win_title);
 
         let tip = if total > 0 {
-            format!(
-                "Social Lite - Zalo: {} | Messenger: {} (Alt + X)",
-                zalo_unread, msg_unread
-            )
+            let parts: Vec<String> = AppId::ALL
+                .into_iter()
+                .filter(|app| app.notify_balloon() && self.tabs[app.index()].unread > 0)
+                .map(|app| format!("{}: {}", app.name(), self.tabs[app.index()].unread))
+                .collect();
+            format!("Social Lite - {} (Alt + X)", parts.join(" | "))
         } else {
-            "Social Lite (Zalo • YouTube • Messenger • Facebook) - Alt + X".to_string()
+            TRAY_IDLE_TOOLTIP.to_string()
         };
         unsafe {
             update_tray_tooltip(hwnd, TRAY_UID, &tip);
@@ -361,6 +377,7 @@ fn spawn_app_webview(
     hwnd: HWND,
     web_context: &mut WebContext,
     browser_args: &str,
+    tracking: TrackingPreventionLevel,
     app: AppId,
     url: &str,
     generation: u64,
@@ -370,6 +387,7 @@ fn spawn_app_webview(
     let (_, _, _, content_rect) = compute_layout_metrics(window, hwnd, false);
     let title_proxy = proxy.clone();
     let ipc_proxy = proxy.clone();
+    let nav_proxy = proxy.clone();
 
     let mut builder = WebViewBuilder::with_web_context(web_context)
         .with_url(url)
@@ -392,7 +410,10 @@ fn spawn_app_webview(
             handle_ipc_message(req.body(), &ipc_proxy);
         })
         .with_new_window_req_handler(move |url: String| {
-            if app.is_allowed_in_app_url(&url) {
+            if app.should_navigate_in_place(&url) {
+                let _ = nav_proxy.send_event(UserEvent::NavigateInPlace(app, generation, url));
+                false
+            } else if app.is_allowed_in_app_url(&url) {
                 true
             } else {
                 open_in_default_browser(&url);
@@ -400,12 +421,14 @@ fn spawn_app_webview(
             }
         })
         .with_document_title_changed_handler(move |title: String| {
-            let unread = parse_unread_count(&title);
-            let _ = title_proxy.send_event(UserEvent::TitleChanged(app, generation, unread));
+            if app.notify_balloon() {
+                let unread = parse_unread_count(&title);
+                let _ = title_proxy.send_event(UserEvent::TitleChanged(app, generation, unread));
+            }
         })
         .build_as_child(window)?;
 
-    webview_com::attach_com_handlers(&wv, app, generation, proxy);
+    webview_com::attach_com_handlers(&wv, app, generation, tracking, proxy);
     if GLOBAL_MUTED.load(Ordering::Relaxed) {
         webview_com::set_muted(&wv, true);
     }
@@ -426,6 +449,12 @@ fn handle_ipc_message(body: &str, proxy: &EventLoopProxy<UserEvent>) {
         match msg {
             "reload" => {
                 let _ = proxy.send_event(UserEvent::ReloadActiveTab);
+            }
+            "go_back" => {
+                let _ = proxy.send_event(UserEvent::GoBackActiveTab);
+            }
+            "open_external" => {
+                let _ = proxy.send_event(UserEvent::OpenActiveInBrowser);
             }
             "mute" => {
                 let _ = proxy.send_event(UserEvent::ToggleActiveMute);
@@ -460,14 +489,15 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
         .unwrap_or(0.0);
 
     let badge_str = to_wide(&format!(
-        "⚡ Social Lite v{} - Smart On-Demand Rust",
+        "⚡ Social Lite v{} - 8-in-1 Smart On-Demand Rust",
         updater::CURRENT_VERSION
     ));
     let open_str = to_wide("Mở / Ẩn Social Lite (Alt + X)");
-    let tab_zalo_str = to_wide("Mở Zalo (Ctrl + 1)");
-    let tab_yt_str = to_wide("Mở YouTube (Ctrl + 2)");
-    let tab_msg_str = to_wide("Mở Messenger (Ctrl + 3)");
-    let tab_fb_str = to_wide("Mở Facebook (Ctrl + 4)");
+    let tab_labels: Vec<Vec<u16>> = AppId::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(i, app)| to_wide(&format!("Mở {} (Ctrl + {})", app.name(), i + 1)))
+        .collect();
     let yt_bg_str = to_wide("Cho phép YouTube phát nhạc nền khi ẩn");
     let global_mute_str = to_wide("Tắt tiếng toàn bộ ứng dụng");
     let adblock_str = to_wide(&format!(
@@ -475,7 +505,7 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
         adblock::blocked_count()
     ));
     let sleep_str = to_wide("Ngủ các tab đang ẩn ngay (Giảm RAM)");
-    let unload_inactive_str = to_wide("Đóng hết các tab đang ẩn về 0 MB (Giữ nhạc YT)");
+    let unload_inactive_str = to_wide("Đóng hết các tab đang ẩn về 0 MB (Giữ âm thanh nền)");
     let ram_info_str = to_wide(&format!(
         "Giải phóng RAM ngay (App: {:.1} MB | Tổng: {:.1} MB)",
         self_mb, total_mb
@@ -485,6 +515,8 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
         disk_mb
     ));
     let reload_str = to_wide("Tải lại tab hiện tại (F5)");
+    let go_back_str = to_wide("Quay lại trang trước (Alt + ←)");
+    let open_ext_str = to_wide("Mở tab hiện tại bằng trình duyệt ngoài");
     let update_label = match LATEST_UPDATE.lock().ok().and_then(|g| g.clone()) {
         Some(info) => format!(
             "⬆ Cập nhật bản mới {} (Hiện tại: v{})",
@@ -501,10 +533,9 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
     AppendMenuW(hmenu, MF_SEPARATOR, 0, null());
     AppendMenuW(hmenu, MF_STRING, IDM_TOGGLE, open_str.as_ptr());
     AppendMenuW(hmenu, MF_SEPARATOR, 0, null());
-    AppendMenuW(hmenu, MF_STRING, IDM_TAB_ZALO, tab_zalo_str.as_ptr());
-    AppendMenuW(hmenu, MF_STRING, IDM_TAB_YT, tab_yt_str.as_ptr());
-    AppendMenuW(hmenu, MF_STRING, IDM_TAB_MSG, tab_msg_str.as_ptr());
-    AppendMenuW(hmenu, MF_STRING, IDM_TAB_FB, tab_fb_str.as_ptr());
+    for (i, label) in tab_labels.iter().enumerate() {
+        AppendMenuW(hmenu, MF_STRING, IDM_TAB_BASE + i, label.as_ptr());
+    }
     AppendMenuW(hmenu, MF_SEPARATOR, 0, null());
 
     let yt_bg_flags = if YT_BG_AUDIO_ENABLED.load(Ordering::Relaxed) {
@@ -527,6 +558,15 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
         MF_STRING | MF_UNCHECKED
     };
     AppendMenuW(hmenu, adblock_flags, IDM_ADBLOCK, adblock_str.as_ptr());
+
+    let light_theme_on = current_app_config().theme.is_light();
+    let theme_str = to_wide("Giao diện Sáng (Airbnb Tactile)");
+    AppendMenuW(
+        hmenu,
+        MF_STRING | if light_theme_on { MF_CHECKED } else { MF_UNCHECKED },
+        IDM_THEME_TOGGLE,
+        theme_str.as_ptr(),
+    );
     AppendMenuW(hmenu, MF_STRING, IDM_SLEEP_OTHERS, sleep_str.as_ptr());
     AppendMenuW(
         hmenu,
@@ -537,6 +577,48 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
     AppendMenuW(hmenu, MF_STRING, IDM_RAM_CLEAN, ram_info_str.as_ptr());
     AppendMenuW(hmenu, MF_STRING, IDM_DISK_CLEAN, disk_info_str.as_ptr());
     AppendMenuW(hmenu, MF_STRING, IDM_RELOAD, reload_str.as_ptr());
+    AppendMenuW(hmenu, MF_STRING, IDM_GO_BACK, go_back_str.as_ptr());
+    AppendMenuW(hmenu, MF_STRING, IDM_OPEN_EXTERNAL, open_ext_str.as_ptr());
+
+    // Phase 3 advanced optimization submenu (GPU / Low-RAM V8 / Strict Tracking / config.ini)
+    let opt_menu = CreatePopupMenu();
+    if !opt_menu.is_null() {
+        let cfg = current_app_config();
+        let no_gpu_str = to_wide("Tắt GPU tiết kiệm RAM (--disable-gpu, khởi động lại)");
+        let low_ram_str = to_wide("Chế độ Low-RAM (V8 Heap 384 MB + optimize-for-size, khởi động lại)");
+        let strict_str =
+            to_wide("Chống theo dõi mức Strict (thận trọng Google/Meta OAuth, khởi động lại)");
+        let cfg_dir_str = to_wide("Mở thư mục cấu hình (config.ini / WebView2 Fixed Version)");
+        let opt_label = to_wide("⚙ Tối ưu nâng cao (GPU / V8 Heap / Tracking)");
+
+        AppendMenuW(
+            opt_menu,
+            MF_STRING | if cfg.disable_gpu { MF_CHECKED } else { MF_UNCHECKED },
+            IDM_OPT_DISABLE_GPU,
+            no_gpu_str.as_ptr(),
+        );
+        AppendMenuW(
+            opt_menu,
+            MF_STRING | if cfg.low_ram_mode { MF_CHECKED } else { MF_UNCHECKED },
+            IDM_OPT_LOW_RAM,
+            low_ram_str.as_ptr(),
+        );
+        AppendMenuW(
+            opt_menu,
+            MF_STRING
+                | if cfg.tracking_prevention == TrackingPreventionLevel::Strict {
+                    MF_CHECKED
+                } else {
+                    MF_UNCHECKED
+                },
+            IDM_OPT_STRICT_TRACK,
+            strict_str.as_ptr(),
+        );
+        AppendMenuW(opt_menu, MF_SEPARATOR, 0, null());
+        AppendMenuW(opt_menu, MF_STRING, IDM_OPT_CONFIG_DIR, cfg_dir_str.as_ptr());
+        AppendMenuW(hmenu, MF_POPUP, opt_menu as usize, opt_label.as_ptr());
+    }
+
     AppendMenuW(hmenu, MF_STRING, IDM_UPDATE, update_str.as_ptr());
 
     let startup_flags = if is_startup_enabled(STARTUP_REG_NAME) {
@@ -565,25 +647,16 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
     DestroyMenu(hmenu);
 
     if let Some(proxy) = EVENT_PROXY.get() {
-        match cmd as usize {
+        let cmd_id = cmd as usize;
+        if (IDM_TAB_BASE..IDM_TAB_BASE + AppId::COUNT).contains(&cmd_id) {
+            let app = AppId::ALL[cmd_id - IDM_TAB_BASE];
+            let _ = proxy.send_event(UserEvent::ShowWindow);
+            request_tab_switch(app);
+            return;
+        }
+        match cmd_id {
             IDM_TOGGLE => {
                 let _ = proxy.send_event(UserEvent::ToggleWindow);
-            }
-            IDM_TAB_ZALO => {
-                let _ = proxy.send_event(UserEvent::ShowWindow);
-                request_tab_switch(AppId::Zalo);
-            }
-            IDM_TAB_YT => {
-                let _ = proxy.send_event(UserEvent::ShowWindow);
-                request_tab_switch(AppId::YouTube);
-            }
-            IDM_TAB_MSG => {
-                let _ = proxy.send_event(UserEvent::ShowWindow);
-                request_tab_switch(AppId::Messenger);
-            }
-            IDM_TAB_FB => {
-                let _ = proxy.send_event(UserEvent::ShowWindow);
-                request_tab_switch(AppId::Facebook);
             }
             IDM_YT_BG_AUDIO => {
                 let _ = proxy.send_event(UserEvent::ToggleYouTubeBgAudio);
@@ -593,6 +666,9 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
             }
             IDM_ADBLOCK => {
                 let _ = proxy.send_event(UserEvent::ToggleAdBlock);
+            }
+            IDM_THEME_TOGGLE => {
+                let _ = proxy.send_event(UserEvent::ToggleUiTheme);
             }
             IDM_SLEEP_OTHERS => {
                 let _ = proxy.send_event(UserEvent::SleepInactiveTabs);
@@ -608,6 +684,24 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
             }
             IDM_RELOAD => {
                 let _ = proxy.send_event(UserEvent::ReloadActiveTab);
+            }
+            IDM_GO_BACK => {
+                let _ = proxy.send_event(UserEvent::GoBackActiveTab);
+            }
+            IDM_OPEN_EXTERNAL => {
+                let _ = proxy.send_event(UserEvent::OpenActiveInBrowser);
+            }
+            IDM_OPT_DISABLE_GPU => {
+                let _ = proxy.send_event(UserEvent::ToggleDisableGpu);
+            }
+            IDM_OPT_LOW_RAM => {
+                let _ = proxy.send_event(UserEvent::ToggleLowRamMode);
+            }
+            IDM_OPT_STRICT_TRACK => {
+                let _ = proxy.send_event(UserEvent::ToggleStrictTracking);
+            }
+            IDM_OPT_CONFIG_DIR => {
+                let _ = proxy.send_event(UserEvent::OpenConfigFolder);
             }
             IDM_UPDATE => {
                 let _ = proxy.send_event(UserEvent::CheckForUpdates);
@@ -638,15 +732,11 @@ unsafe extern "system" fn subclass_wndproc(
 
     if msg == WM_KEYDOWN {
         let vk = wparam as u32;
-        if GetKeyState(VK_CONTROL as i32) < 0 {
-            let app = match vk {
-                0x31 => Some(AppId::Zalo),
-                0x32 => Some(AppId::YouTube),
-                0x33 => Some(AppId::Messenger),
-                0x34 => Some(AppId::Facebook),
-                _ => None,
-            };
-            if let Some(target) = app {
+        let ctrl_down = GetKeyState(VK_CONTROL as i32) < 0;
+        let shift_down = GetKeyState(VK_SHIFT as i32) < 0;
+        let alt_down = GetKeyState(VK_MENU as i32) < 0;
+        if ctrl_down && !shift_down && !alt_down && (0x31..=0x38).contains(&vk) {
+            if let Some(&target) = AppId::ALL.get((vk - 0x31) as usize) {
                 request_tab_switch(target);
                 return 0;
             }
@@ -668,12 +758,7 @@ unsafe extern "system" fn subclass_wndproc(
 
     let taskbar_msg = WM_TASKBAR_CREATED.load(Ordering::Relaxed);
     if taskbar_msg != 0 && msg == taskbar_msg {
-        setup_tray_icon(
-            hwnd,
-            TRAY_UID,
-            WM_TRAYICON,
-            "Social Lite (Zalo • YouTube • Messenger • Facebook) - Alt + X",
-        );
+        setup_tray_icon(hwnd, TRAY_UID, WM_TRAYICON, TRAY_IDLE_TOOLTIP);
         return 0;
     }
 
@@ -710,9 +795,13 @@ fn hide_window_gracefully(window: &Window, state: &mut HubState) {
     window.set_visible(false);
     IS_WINDOW_VISIBLE.store(false, Ordering::Relaxed);
 
-    // Pause Facebook videos immediately so hidden Reels/Videos never keep playing sound.
-    if let Some(ref fb) = state.tabs[AppId::Facebook.index()].webview {
-        pause_tab_media(fb);
+    // Pause auto-playing feed videos immediately (Facebook & Instagram Reels/Stories).
+    for app in AppId::ALL {
+        if app.pause_media_on_leave() {
+            if let Some(ref wv) = state.tabs[app.index()].webview {
+                pause_tab_media(wv);
+            }
+        }
     }
     // Pause YouTube only when the user disabled background audio.
     if !YT_BG_AUDIO_ENABLED.load(Ordering::Relaxed) {
@@ -732,7 +821,12 @@ fn hide_window_gracefully(window: &Window, state: &mut HubState) {
     }
 
     if !state.any_playing_audio() {
-        std::thread::spawn(trim_all_processes_memory);
+        std::thread::spawn(|| {
+            set_all_processes_efficiency_mode(true);
+            trim_all_processes_memory();
+        });
+    } else {
+        set_all_processes_efficiency_mode(false);
     }
 }
 
@@ -742,6 +836,9 @@ fn show_window_gracefully(
     state: &mut HubState,
     chrome: &NativeChrome,
 ) {
+    // Synchronously restore normal priority & exit EcoQoS BEFORE resuming/painting the UI
+    set_all_processes_efficiency_mode(false);
+
     let was_hidden = !IS_WINDOW_VISIBLE.load(Ordering::Relaxed);
     let was_minimized = window.is_minimized() || unsafe { IsIconic(hwnd) != 0 };
 
@@ -792,12 +889,15 @@ fn main() {
     let start_minimized = args.iter().any(|a| a.eq_ignore_ascii_case("--minimized"));
     let clean_safe_mode = args.iter().any(|a| a.eq_ignore_ascii_case("--clean-safe"));
     let clean_deep_mode = args.iter().any(|a| a.eq_ignore_ascii_case("--clean-deep"));
+    let restarted_config = args
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case("--restarted-config"));
     let updated_to_tag = args
         .windows(2)
         .find(|w| w[0].eq_ignore_ascii_case("--updated-to"))
         .map(|w| w[1].clone());
     let is_restart_clean = clean_safe_mode || clean_deep_mode;
-    let wait_for_previous = is_restart_clean || updated_to_tag.is_some();
+    let wait_for_previous = is_restart_clean || restarted_config || updated_to_tag.is_some();
 
     let wake_msg = unsafe { RegisterWindowMessageW(to_wide(WAKE_INSTANCE_MSG).as_ptr()) };
     WM_WAKE_INSTANCE.store(wake_msg, Ordering::Relaxed);
@@ -817,12 +917,25 @@ fn main() {
 
     updater::cleanup_old_update_files();
 
-    // Isolated UserData directory so Social Lite never collides with Zalo Lite
-    let mut user_data_dir = env::var("LOCALAPPDATA")
+    // Isolated App & UserData directory so Social Lite never collides with Zalo Lite
+    let mut app_dir = env::var("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|_| env::temp_dir());
-    user_data_dir.push("SocialLite");
-    user_data_dir.push("UserData");
+    app_dir.push("SocialLite");
+    let _ = fs::create_dir_all(&app_dir);
+    let _ = APP_DIR.set(app_dir.clone());
+
+    let config_path = app_dir.join("config.ini");
+    let _ = CONFIG_PATH.set(config_path.clone());
+    let mut app_config = AppConfig::load(&config_path);
+    if !config_path.exists() {
+        let _ = app_config.save(&config_path);
+    }
+    app_config.apply_cli_overrides(&args);
+    app_config.apply_fixed_runtime_env();
+    let _ = APP_CONFIG.set(Mutex::new(app_config.clone()));
+
+    let user_data_dir = app_dir.join("UserData");
     let _ = fs::create_dir_all(&user_data_dir);
     let _ = USER_DATA_DIR.set(user_data_dir.clone());
 
@@ -869,8 +982,12 @@ fn main() {
     // ZERO WebView2 processes at startup! Only 1 process (social-lite.exe ~5-8 MB) until user clicks an app.
     let chrome = NativeChrome::create(hwnd, proxy.clone());
     let mut web_context: Option<WebContext> = None;
-    let browser_args = shared_browser_args();
-    let mut state = HubState::new();
+    let browser_args = build_browser_args(BrowserArgsProfile::SocialLite, &app_config);
+    let tracking_level = app_config.tracking_prevention;
+    let mut state = HubState::new(app_config.theme.is_light());
+    unsafe {
+        apply_window_titlebar_theme(hwnd, !state.light_theme);
+    }
 
     let (_, total_mb) = get_total_ram_mb();
     state.last_ram_mb = total_mb;
@@ -883,12 +1000,7 @@ fn main() {
         );
         ORIG_WNDPROC.store(prev, Ordering::Relaxed);
         let _ = RegisterHotKey(hwnd, HOTKEY_ALT_X, MOD_ALT, 'X' as u32);
-        setup_tray_icon(
-            hwnd,
-            TRAY_UID,
-            WM_TRAYICON,
-            "Social Lite (Zalo • YouTube • Messenger • Facebook) - Alt + X",
-        );
+        setup_tray_icon(hwnd, TRAY_UID, WM_TRAYICON, TRAY_IDLE_TOOLTIP);
         if is_restart_clean {
             let freed_mb = (freed_bytes as f64) / (1024.0 * 1024.0);
             let remain_mb = (remaining_bytes as f64) / (1024.0 * 1024.0);
@@ -899,6 +1011,18 @@ fn main() {
                 &format!(
                     "Đã giải phóng {:.1} MB! Dữ liệu còn lại: {:.1} MB (đã bật nén NTFS).",
                     freed_mb, remain_mb
+                ),
+            );
+        } else if restarted_config {
+            show_tray_balloon(
+                hwnd,
+                TRAY_UID,
+                "Social Lite - Đã áp dụng tối ưu mới",
+                &format!(
+                    "GPU: {} | Low-RAM: {} | Tracking: {}",
+                    if app_config.disable_gpu { "Tắt" } else { "Bật" },
+                    if app_config.low_ram_mode { "Bật" } else { "Tắt" },
+                    app_config.tracking_prevention.as_str()
                 ),
             );
         } else if let Some(ref tag) = updated_to_tag {
@@ -983,6 +1107,13 @@ fn main() {
                 }
             }
             Event::WindowEvent {
+                event: WindowEvent::Focused(true),
+                ..
+            } => {
+                // Also exit Efficiency Mode when restored via Taskbar click or Alt+Tab
+                set_all_processes_efficiency_mode(false);
+            }
+            Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
@@ -1043,6 +1174,7 @@ fn main() {
                             hwnd,
                             ctx,
                             &browser_args,
+                            tracking_level,
                             target,
                             &target_url,
                             next_gen,
@@ -1065,7 +1197,7 @@ fn main() {
                     }
 
                     if spawned_ok {
-                        chrome.ensure_drawer_open();
+                        chrome.ensure_drawer_open_for(target);
                         state.active = Some(target);
                         state.tabs[idx].last_inactive_at = None;
                         if let Some(ref wv) = state.tabs[idx].webview {
@@ -1166,8 +1298,8 @@ fn main() {
                         }
                         let tab = &mut state.tabs[app.index()];
                         if let Some(ref wv) = tab.webview {
-                            // Never interrupt background YouTube music
-                            if app == AppId::YouTube && webview_com::is_playing_audio(wv) {
+                            // Never interrupt active audio playback (YouTube music, Gemini Live, calls)
+                            if webview_com::is_playing_audio(wv) {
                                 continue;
                             }
                             tab.drop_webview(app, true);
@@ -1209,6 +1341,38 @@ fn main() {
                             state.tabs[active_app.index()].suspended = false;
                             let _ = wv.evaluate_script("window.location.reload();");
                         }
+                    }
+                }
+                UserEvent::GoBackActiveTab => {
+                    if let Some(active_app) = state.active {
+                        if let Some(ref wv) = state.tabs[active_app.index()].webview {
+                            webview_com::resume(wv);
+                            state.tabs[active_app.index()].suspended = false;
+                            if !webview_com::go_back(wv) && active_app == AppId::Sheets {
+                                webview_com::navigate(wv, active_app.url());
+                            }
+                        }
+                    }
+                }
+                UserEvent::OpenActiveInBrowser => {
+                    if let Some(active_app) = state.active {
+                        let url = state.tabs[active_app.index()]
+                            .webview
+                            .as_ref()
+                            .and_then(webview_com::current_url)
+                            .unwrap_or_else(|| active_app.url().to_string());
+                        open_in_default_browser(&url);
+                    }
+                }
+                UserEvent::NavigateInPlace(app, gen, url) => {
+                    let tab = &mut state.tabs[app.index()];
+                    if tab.generation != gen {
+                        return;
+                    }
+                    if let Some(ref wv) = tab.webview {
+                        webview_com::resume(wv);
+                        tab.suspended = false;
+                        webview_com::navigate(wv, &url);
                     }
                 }
                 UserEvent::ToggleActiveMute => {
@@ -1256,7 +1420,7 @@ fn main() {
                             TRAY_UID,
                             "Social Lite - Chặn quảng cáo",
                             if enabled {
-                                "Đã BẬT chặn quảng cáo cho Zalo, YouTube, Messenger & Facebook."
+                                "Đã BẬT chặn quảng cáo cho Zalo, YouTube, Messenger, Facebook & Instagram."
                             } else {
                                 "Đã TẮT tạm thời chặn quảng cáo (tải lại tab nếu cần)."
                             },
@@ -1279,6 +1443,58 @@ fn main() {
                         );
                     }
                 }
+                UserEvent::ToggleUiTheme => {
+                    state.light_theme = !state.light_theme;
+                    if let (Some(cfg_lock), Some(cfg_path)) = (APP_CONFIG.get(), CONFIG_PATH.get())
+                    {
+                        if let Ok(mut cfg) = cfg_lock.lock() {
+                            cfg.theme = cfg.theme.toggled();
+                            let _ = cfg.save(cfg_path);
+                        }
+                    }
+                    unsafe {
+                        apply_window_titlebar_theme(hwnd, !state.light_theme);
+                    }
+                    state.sync_chrome(&window, &chrome);
+                }
+                UserEvent::ToggleDisableGpu => {
+                    if let (Some(cfg_lock), Some(cfg_path)) = (APP_CONFIG.get(), CONFIG_PATH.get())
+                    {
+                        if let Ok(mut cfg) = cfg_lock.lock() {
+                            cfg.disable_gpu = !cfg.disable_gpu;
+                            let _ = cfg.save(cfg_path);
+                        }
+                    }
+                    restart_self_with_arg(hwnd, instance_mutex, "--restarted-config", control_flow);
+                }
+                UserEvent::ToggleLowRamMode => {
+                    if let (Some(cfg_lock), Some(cfg_path)) = (APP_CONFIG.get(), CONFIG_PATH.get())
+                    {
+                        if let Ok(mut cfg) = cfg_lock.lock() {
+                            cfg.low_ram_mode = !cfg.low_ram_mode;
+                            let _ = cfg.save(cfg_path);
+                        }
+                    }
+                    restart_self_with_arg(hwnd, instance_mutex, "--restarted-config", control_flow);
+                }
+                UserEvent::ToggleStrictTracking => {
+                    if let (Some(cfg_lock), Some(cfg_path)) = (APP_CONFIG.get(), CONFIG_PATH.get())
+                    {
+                        if let Ok(mut cfg) = cfg_lock.lock() {
+                            cfg.tracking_prevention = match cfg.tracking_prevention {
+                                TrackingPreventionLevel::Balanced => TrackingPreventionLevel::Strict,
+                                TrackingPreventionLevel::Strict => TrackingPreventionLevel::Balanced,
+                            };
+                            let _ = cfg.save(cfg_path);
+                        }
+                    }
+                    restart_self_with_arg(hwnd, instance_mutex, "--restarted-config", control_flow);
+                }
+                UserEvent::OpenConfigFolder => {
+                    if let Some(dir) = APP_DIR.get() {
+                        open_folder_in_explorer(dir);
+                    }
+                }
                 UserEvent::SleepInactiveTabs => {
                     let mut slept = Vec::new();
                     for app in AppId::ALL {
@@ -1288,7 +1504,7 @@ fn main() {
                         let tab = &mut state.tabs[app.index()];
                         let gen = tab.generation;
                         if let Some(ref wv) = tab.webview {
-                            if app == AppId::YouTube && webview_com::is_playing_audio(wv) {
+                            if webview_com::is_playing_audio(wv) {
                                 let _ = wv.set_memory_usage_level(MemoryUsageLevel::Low);
                                 continue;
                             }
@@ -1347,18 +1563,8 @@ fn main() {
                 UserEvent::CleanDiskStorage => {
                     // Run Safe Clean (--clean-safe) immediately without confirmation popup:
                     // removes temporary browser caches & junk while preserving login cookies,
-                    // Zalo chat history, and Messenger E2EE keys.
-                    if let Ok(exe) = env::current_exe() {
-                        let _ = Command::new(exe).arg("--clean-safe").spawn();
-                        unsafe {
-                            let _ = UnregisterHotKey(hwnd, HOTKEY_ALT_X);
-                            remove_tray_icon(hwnd, TRAY_UID);
-                            if !instance_mutex.is_null() {
-                                CloseHandle(instance_mutex);
-                            }
-                        }
-                        *control_flow = ControlFlow::Exit;
-                    }
+                    // Zalo chat history, Messenger E2EE keys, and Telegram/Workspace data.
+                    restart_self_with_arg(hwnd, instance_mutex, "--clean-safe", control_flow);
                 }
                 UserEvent::CheckForUpdates => {
                     if IS_UPDATING.load(Ordering::Relaxed) {
@@ -1419,7 +1625,7 @@ fn main() {
                     if let Some(info) = LATEST_UPDATE.lock().ok().and_then(|g| g.clone()) {
                         let title = to_wide("Social Lite - Có phiên bản mới trên GitHub");
                         let body = to_wide(&format!(
-                            "Đã có phiên bản mới: Social Lite {} (bạn đang dùng v{}).\n\nBạn có muốn tự động tải về từ GitHub và cập nhật ngay bây giờ không?\n(Ứng dụng sẽ tự khởi động lại trong vài giây và giữ nguyên đăng nhập cả 4 nền tảng)",
+                            "Đã có phiên bản mới: Social Lite {} (bạn đang dùng v{}).\n\nBạn có muốn tự động tải về từ GitHub và cập nhật ngay bây giờ không?\n(Ứng dụng sẽ tự khởi động lại trong vài giây và giữ nguyên đăng nhập tất cả các nền tảng)",
                             info.tag,
                             updater::CURRENT_VERSION
                         ));
@@ -1584,7 +1790,12 @@ fn main() {
                         state.last_ram_mb = total_mb;
                         state.sync_chrome(&window, &chrome);
                     } else if !state.any_playing_audio() {
-                        std::thread::spawn(trim_all_processes_memory);
+                        std::thread::spawn(|| {
+                            set_all_processes_efficiency_mode(true);
+                            trim_all_processes_memory();
+                        });
+                    } else {
+                        set_all_processes_efficiency_mode(false);
                     }
                 }
                 UserEvent::TitleChanged(app, gen, unread) => {
@@ -1619,6 +1830,8 @@ fn main() {
                     tab.playing_audio = is_playing;
                     if is_playing {
                         tab.last_inactive_at = Some(Instant::now());
+                        // Immediately exit Efficiency Mode so background music/calls never stutter
+                        set_all_processes_efficiency_mode(false);
                     }
                     state.sync_chrome(&window, &chrome);
                 }

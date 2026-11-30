@@ -1,9 +1,11 @@
 pub mod adblock;
+pub mod config;
 pub mod updater;
+pub mod webview;
 
 use std::collections::HashSet;
 use std::env;
-use std::ffi::OsStr;
+use std::ffi::{c_void, OsStr};
 use std::fs;
 use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::OsStrExt;
@@ -16,6 +18,7 @@ use std::time::Duration;
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FALSE, HANDLE, HWND,
 };
+use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileAttributesW, FILE_ATTRIBUTE_COMPRESSED, INVALID_FILE_ATTRIBUTES,
 };
@@ -31,8 +34,12 @@ use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, GetCurrentProcess, GetCurrentProcessId, OpenProcess, SetProcessWorkingSetSize,
-    PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA, PROCESS_VM_READ,
+    CreateMutexW, GetCurrentProcess, GetCurrentProcessId, OpenProcess, SetPriorityClass,
+    SetProcessInformation, SetProcessWorkingSetSize, ProcessPowerThrottling, IDLE_PRIORITY_CLASS,
+    NORMAL_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+    PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_INFORMATION, PROCESS_SET_INFORMATION,
+    PROCESS_SET_QUOTA, PROCESS_VM_READ,
 };
 use windows_sys::Win32::UI::Shell::{
     ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO,
@@ -97,6 +104,48 @@ pub fn open_in_default_browser(url: &str) {
             null(),
             null(),
             SW_SHOW,
+        );
+    }
+}
+
+pub fn open_folder_in_explorer(dir: &Path) {
+    let verb = to_wide("open");
+    let target = to_wide(&dir.to_string_lossy());
+    unsafe {
+        ShellExecuteW(
+            null_mut(),
+            verb.as_ptr(),
+            target.as_ptr(),
+            null(),
+            null(),
+            SW_SHOW,
+        );
+    }
+}
+
+/// Synchronizes the native Windows 10/11 window title bar frame with Dark or Light mode via DWM.
+/// Uses `DWMWA_USE_IMMERSIVE_DARK_MODE` (20) with automatic fallback to pre-20H1 attribute (19).
+///
+/// # Safety
+/// `hwnd` must be a valid top-level window handle (or null, in which case this is a no-op).
+pub unsafe fn apply_window_titlebar_theme(hwnd: HWND, dark_mode: bool) {
+    if hwnd.is_null() {
+        return;
+    }
+    let val: i32 = if dark_mode { 1 } else { 0 };
+    let hr = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+        (&val as *const i32).cast::<c_void>(),
+        size_of::<i32>() as u32,
+    );
+    if hr < 0 {
+        // Windows 10 1903/1909 fallback attribute ID = 19
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            19,
+            (&val as *const i32).cast::<c_void>(),
+            size_of::<i32>() as u32,
         );
     }
 }
@@ -322,6 +371,101 @@ pub fn trim_all_processes_memory() {
             if !h.is_null() {
                 K32EmptyWorkingSet(h);
                 SetProcessWorkingSetSize(h, usize::MAX, usize::MAX);
+                CloseHandle(h);
+            }
+        }
+    }
+}
+
+/// Applies or clears Windows Efficiency Mode (EcoQoS) on a single process handle.
+///
+/// - On Windows 11: enables `PROCESS_POWER_THROTTLING_EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION`
+///   together with `IDLE_PRIORITY_CLASS` (triggers the green leaf Efficiency Mode in Task Manager
+///   and stops background Chromium from holding the 1 ms system timer resolution).
+/// - On Windows 10: gracefully falls back to `PROCESS_POWER_THROTTLING_EXECUTION_SPEED` when
+///   `IGNORE_TIMER_RESOLUTION` returns `ERROR_INVALID_PARAMETER`.
+unsafe fn apply_efficiency_mode_to_handle(handle: HANDLE, enabled: bool) {
+    let full_mask =
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+    let fallback_mask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+
+    if enabled {
+        let win11_state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: full_mask,
+            StateMask: full_mask,
+        };
+        let ok = SetProcessInformation(
+            handle,
+            ProcessPowerThrottling,
+            (&win11_state as *const PROCESS_POWER_THROTTLING_STATE).cast::<c_void>(),
+            size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        );
+        if ok == FALSE {
+            // Windows 10 fallback: IGNORE_TIMER_RESOLUTION is Windows 11+ only
+            let win10_state = PROCESS_POWER_THROTTLING_STATE {
+                Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                ControlMask: fallback_mask,
+                StateMask: fallback_mask,
+            };
+            let _ = SetProcessInformation(
+                handle,
+                ProcessPowerThrottling,
+                (&win10_state as *const PROCESS_POWER_THROTTLING_STATE).cast::<c_void>(),
+                size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+            );
+        }
+        let _ = SetPriorityClass(handle, IDLE_PRIORITY_CLASS);
+    } else {
+        // Restore NORMAL priority first so the UI thread wakes up immediately on show
+        let _ = SetPriorityClass(handle, NORMAL_PRIORITY_CLASS);
+        let win11_clear = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: full_mask,
+            StateMask: 0,
+        };
+        let ok = SetProcessInformation(
+            handle,
+            ProcessPowerThrottling,
+            (&win11_clear as *const PROCESS_POWER_THROTTLING_STATE).cast::<c_void>(),
+            size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        );
+        if ok == FALSE {
+            let win10_clear = PROCESS_POWER_THROTTLING_STATE {
+                Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                ControlMask: fallback_mask,
+                StateMask: 0,
+            };
+            let _ = SetProcessInformation(
+                handle,
+                ProcessPowerThrottling,
+                (&win10_clear as *const PROCESS_POWER_THROTTLING_STATE).cast::<c_void>(),
+                size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+            );
+        }
+    }
+}
+
+/// Enables or disables Windows Efficiency Mode (EcoQoS) across the current Rust process and all
+/// child `msedgewebview2.exe` processes.
+///
+/// **Callers must ensure:**
+/// - Only pass `enabled = true` when the window is hidden/minimized AND no audio is playing.
+/// - Call `set_all_processes_efficiency_mode(false)` synchronously BEFORE showing the window again.
+/// - Re-apply periodically while hidden so late-spawned WebView2 child processes also enter EcoQoS.
+pub fn set_all_processes_efficiency_mode(enabled: bool) {
+    unsafe {
+        apply_efficiency_mode_to_handle(GetCurrentProcess(), enabled);
+
+        let root_pid = GetCurrentProcessId();
+        for pid in get_child_pids(root_pid) {
+            let h = OpenProcess(
+                PROCESS_SET_INFORMATION | PROCESS_QUERY_INFORMATION,
+                FALSE,
+                pid,
+            );
+            if !h.is_null() {
+                apply_efficiency_mode_to_handle(h, enabled);
                 CloseHandle(h);
             }
         }
