@@ -45,8 +45,10 @@ pub fn attach_com_handlers(
     // 0. Lean WebView2 COM settings & profile (SmartScreen off, Autofill/Password off, HostObjects off, Tracking Prevention)
     core_webview::apply_lean_settings(&core, tracking);
 
-    // 1. Native network-level AdBlock (blocks googlesyndication, doubleclick, adtima, trackers)
-    adblock::attach_network_adblock(&core);
+    // 1. Native network-level AdBlock (only on ad-bearing platforms; skips Google Sheets/Gemini/Telegram)
+    if app.uses_network_adblock() {
+        adblock::attach_network_adblock(&core);
+    }
 
     // 2. Fullscreen handler (hides native sidebar + enters borderless fullscreen on video)
     let fs_proxy = proxy.clone();

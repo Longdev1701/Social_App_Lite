@@ -334,6 +334,16 @@ impl AppId {
         }
     }
 
+    /// Attach Chromium network-level AdBlock filters only to ad-bearing platforms.
+    /// Skipping ad-free platforms (Telegram, Chat Gemini, Google Sheets) prevents synthetic
+    /// `204 No Content` responses from ever interfering with Google Workspace app scripts.
+    pub const fn uses_network_adblock(self) -> bool {
+        matches!(
+            self,
+            Self::Zalo | Self::YouTube | Self::Messenger | Self::Facebook | Self::Instagram
+        )
+    }
+
     /// Scoped initialization scripts per app:
     /// - Adds Ctrl+1..8 tab-switching hotkeys via IPC (never intercepting Shift/Alt combos)
     /// - Provides `window.__slPauseAllMedia()` for clean media pausing
@@ -506,6 +516,20 @@ mod tests {
         assert_eq!(AppId::Sheets.auto_sleep_after_secs(), Some(1200));
         assert_eq!(AppId::Gemini.auto_unload_after_secs(), None);
         assert_eq!(AppId::Sheets.auto_unload_after_secs(), None);
+
+        // Network AdBlock only on ad-bearing platforms (never on Google Sheets / Gemini / Telegram)
+        for app in [
+            AppId::Zalo,
+            AppId::YouTube,
+            AppId::Messenger,
+            AppId::Facebook,
+            AppId::Instagram,
+        ] {
+            assert!(app.uses_network_adblock());
+        }
+        for app in [AppId::Telegram, AppId::Gemini, AppId::Sheets] {
+            assert!(!app.uses_network_adblock());
+        }
 
         // Restorable URLs
         assert!(AppId::YouTube.is_restorable_url("https://www.youtube.com/watch?v=abc123"));

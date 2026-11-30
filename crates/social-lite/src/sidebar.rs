@@ -12,7 +12,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, DeleteDC,
     DeleteObject, DrawTextW, EndPaint, IntersectClipRect, InvalidateRect, RestoreDC, SaveDC,
     SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_SWISS, FW_BOLD,
+    DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_BOLD,
     FW_NORMAL, FW_SEMIBOLD, HDC, HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
@@ -76,11 +76,13 @@ const ASSET_PIXEL_SIZE: f32 = 128.0;
 // ============================================================================
 
 pub const UNFOLD_ITEM_DURATION_MS: f32 = 280.0;
+#[allow(dead_code)]
 pub const UNFOLD_PANEL_DURATION_MS: f32 = 240.0;
 pub const UNFOLD_STAGGER_STEP_MS: f32 = 32.0;
 pub const UNFOLD_STAGGER_MAX_INDEX: usize = 8;
 pub const UNFOLD_OFFSET_Y_PX: f32 = -10.0;
 pub const UNFOLD_ITEM_START_SCALE: f32 = 0.985;
+#[allow(dead_code)]
 pub const UNFOLD_PANEL_START_SCALE_Y: f32 = 0.98;
 
 const TIMER_SIDEBAR_ANIM: usize = 101;
@@ -95,6 +97,7 @@ pub struct UnfoldItemSample {
     pub done: bool,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UnfoldPanelSample {
     pub opacity: f32,
@@ -200,6 +203,7 @@ pub fn sample_unfold_item(elapsed_ms: f32, idx: usize, reduced_motion: bool) -> 
 
 /// Rule 1: Samples `unfoldPanel` (`240ms`, `opacity 0->1`, `y -10->0`, `scaleY 0.98->1`)
 /// with reduced-motion bypass.
+#[allow(dead_code)]
 pub fn sample_unfold_panel(elapsed_ms: f32, reduced_motion: bool) -> UnfoldPanelSample {
     if reduced_motion {
         return UnfoldPanelSample {
@@ -774,18 +778,18 @@ fn hit_test_sidebar(layout: &SidebarLayout, px: i32, py: i32) -> Option<SidebarA
 }
 
 /// Computes exact physical pixel rectangles for the responsive 8-platform Welcome Launcher grid:
-/// - Wide windows (>= 840 logical px): 4 columns x 2 rows (vertical Bento card layout)
-/// - Narrow windows (< 840 logical px): 2 columns x 4 rows (compact horizontal card layout)
+/// - Wide windows (>= 720 logical px): 4 columns x 2 rows
+/// - Narrow windows (< 720 logical px): 2 columns x 4 rows
 pub fn compute_welcome_cards(width: i32, height: i32, scale: f32) -> [WelcomeCard; AppId::COUNT] {
     let s = scale.clamp(0.75, 3.0);
     let pad_x = (24.0 * s).round() as i32;
     let avail_w = (width - pad_x * 2).max((260.0 * s).round() as i32);
 
-    let wide_4x2 = avail_w >= (820.0 * s).round() as i32;
+    let wide_4x2 = avail_w >= (720.0 * s).round() as i32;
     let (cols, rows, vertical_layout) = if wide_4x2 { (4, 2, true) } else { (2, 4, false) };
 
-    let gap = (if wide_4x2 { 14.0 } else { 10.0 } * s).round() as i32;
-    let max_grid_w = (if wide_4x2 { 1060.0 } else { 680.0 } * s).round() as i32;
+    let gap = (if wide_4x2 { 16.0 } else { 12.0 } * s).round() as i32;
+    let max_grid_w = (if wide_4x2 { 820.0 } else { 480.0 } * s).round() as i32;
     let grid_w = avail_w.min(max_grid_w);
     let card_w = ((grid_w - gap * (cols - 1)) / cols).max((120.0 * s).round() as i32);
 
@@ -793,7 +797,7 @@ pub fn compute_welcome_cards(width: i32, height: i32, scale: f32) -> [WelcomeCar
     let footer_reserve = (if wide_4x2 { 56.0 } else { 42.0 } * s).round() as i32;
     let avail_h = (height - min_top - footer_reserve).max((240.0 * s).round() as i32);
 
-    let desired_card_h = (if wide_4x2 { 134.0 } else { 96.0 } * s).round() as i32;
+    let desired_card_h = (if wide_4x2 { 136.0 } else { 100.0 } * s).round() as i32;
     let max_fit_h = ((avail_h - gap * (rows - 1)) / rows).max((68.0 * s).round() as i32);
     let card_h = desired_card_h.min(max_fit_h);
 
@@ -2182,7 +2186,7 @@ unsafe fn draw_hub_fan_icon(
         };
         draw_airbnb_tactile_surface(gfx, cx - r, cy - r, sz, sz, r, t_state, s, 1.0);
     } else {
-        fill_circle(gfx, cx, cy, r, argb(255, 16, 23, 38));
+        fill_circle(gfx, cx, cy, r, argb(255, 14, 14, 14));
         stroke_circle(
             gfx,
             cx,
@@ -2209,8 +2213,8 @@ unsafe fn draw_hub_fan_icon(
         fill_circle(gfx, cx, cy, sz * 0.145 * blade_scale, argb(255, 229, 229, 229));
         fill_circle(gfx, cx, cy, sz * 0.11 * blade_scale, argb(255, 255, 255, 255));
     } else {
-        fill_circle(gfx, cx, cy, sz * 0.135, argb(255, 15, 21, 34));
-        fill_circle(gfx, cx, cy, sz * 0.084, argb(255, 248, 250, 252));
+        fill_circle(gfx, cx, cy, sz * 0.135, argb(255, 14, 14, 14));
+        fill_circle(gfx, cx, cy, sz * 0.084, argb(255, 245, 245, 245));
     }
 }
 
@@ -2608,7 +2612,6 @@ unsafe fn paint_sidebar(
     let layout = compute_sidebar_layout(w, h, s, drawer_open, raw_scroll_y);
     let vp = layout.apps_viewport;
     let items = &layout.items;
-    let panel_sample = sample_unfold_panel(elapsed_ms, reduced_motion);
 
     // Phase 1: GDI+ anti-aliased vector & exact logo layer
     let mut gfx: *mut GpGraphics = null_mut();
@@ -2616,34 +2619,17 @@ unsafe fn paint_sidebar(
     if !gfx.is_null() {
         GdipSetSmoothingMode(gfx, SmoothingModeAntiAlias);
 
-        // Background: pure #FFFFFF in Light mode, deep slate gradient in Dark mode
-        if light {
-            let mut bg_brush = null_mut();
-            GdipCreateSolidFill(argb(255, 255, 255, 255), &mut bg_brush);
-            if !bg_brush.is_null() {
-                GdipFillRectangle(gfx, bg_brush as *mut GpBrush, 0.0, 0.0, w as f32, h as f32);
-                GdipDeleteBrush(bg_brush as *mut GpBrush);
-            }
+        // Background: pure #FFFFFF in Light mode, pure #000000 in Dark mode
+        let mut bg_brush = null_mut();
+        let bg_col = if light {
+            argb(255, 255, 255, 255)
         } else {
-            let bg_rc = RectF {
-                X: 0.0,
-                Y: 0.0,
-                Width: w as f32,
-                Height: h as f32,
-            };
-            let mut bg_brush = null_mut();
-            GdipCreateLineBrushFromRect(
-                &bg_rc,
-                argb(255, 19, 26, 41),
-                argb(255, 13, 18, 29),
-                LinearGradientModeVertical,
-                WrapModeTileFlipXY,
-                &mut bg_brush,
-            );
-            if !bg_brush.is_null() {
-                GdipFillRectangle(gfx, bg_brush as *mut GpBrush, 0.0, 0.0, w as f32, h as f32);
-                GdipDeleteBrush(bg_brush as *mut GpBrush);
-            }
+            argb(255, 0, 0, 0)
+        };
+        GdipCreateSolidFill(bg_col, &mut bg_brush);
+        if !bg_brush.is_null() {
+            GdipFillRectangle(gfx, bg_brush as *mut GpBrush, 0.0, 0.0, w as f32, h as f32);
+            GdipDeleteBrush(bg_brush as *mut GpBrush);
         }
 
         // Right 1px divider line (#E5E5E5 in Light mode, subtle white hairline in Dark mode)
@@ -2719,7 +2705,7 @@ unsafe fn paint_sidebar(
                         let cutout = if light {
                             argb(255, 255, 255, 255)
                         } else {
-                            argb(255, 17, 22, 34)
+                            argb(255, 0, 0, 0)
                         };
                         fill_circle(gfx, dx, dy, dot_r + 1.3 * s, cutout);
                         fill_circle(gfx, dx, dy, dot_r, argb(255, 34, 197, 94));
@@ -2853,7 +2839,7 @@ unsafe fn paint_sidebar(
                                 if is_hover {
                                     argb(255, 74, 222, 128)
                                 } else {
-                                    argb(255, 148, 163, 184)
+                                    argb(255, 163, 163, 163)
                                 }
                             }
                         }
@@ -2873,54 +2859,6 @@ unsafe fn paint_sidebar(
         // Draw scrollable 8-app drawer strictly clipped inside `[vp.top, vp.bottom]`
         if drawer_open && vp.bottom > vp.top {
             GdipSetClipRectI(gfx, 0, vp.top, w, vp.bottom - vp.top, CombineModeReplace);
-
-            // Subtle unfolding panel backdrop behind apps
-            if panel_sample.opacity > 0.01 {
-                let panel_w = 44.0 * s;
-                let panel_x = (w as f32 - panel_w) * 0.5;
-                let visible_h = vp.content_h.min(vp.bottom - vp.top) as f32;
-                let panel_y = vp.top as f32 + panel_sample.offset_y * s;
-                let panel_h = visible_h * panel_sample.scale_y;
-                if panel_h > 2.0 {
-                    if light {
-                        let a = (255.0 * panel_sample.opacity).round() as u8;
-                        fill_round_rect(
-                            gfx,
-                            panel_x,
-                            panel_y,
-                            panel_w,
-                            panel_h,
-                            16.0 * s,
-                            argb(a, 247, 247, 247),
-                        );
-                        stroke_round_rect(
-                            gfx,
-                            RectF {
-                                X: panel_x,
-                                Y: panel_y,
-                                Width: panel_w,
-                                Height: panel_h,
-                            },
-                            16.0 * s,
-                            argb((180.0 * panel_sample.opacity).round() as u8, 229, 229, 229),
-                            1.0,
-                        );
-                    } else {
-                        let panel_alpha = (10.0 * panel_sample.opacity).round() as u8;
-                        if panel_alpha > 0 {
-                            fill_round_rect(
-                                gfx,
-                                panel_x,
-                                panel_y,
-                                panel_w,
-                                panel_h,
-                                14.0 * s,
-                                argb(panel_alpha, 255, 255, 255),
-                            );
-                        }
-                    }
-                }
-            }
 
             for item in items {
                 let SidebarAction::App(app) = item.action else {
@@ -2987,7 +2925,7 @@ unsafe fn paint_sidebar(
                             sample.opacity,
                         );
                     } else if is_hover {
-                        // Subtle off-white hover lift against the #F7F7F7 app rail
+                        // Subtle #F7F7F7 hover circle against the pure #FFFFFF sidebar
                         fill_round_rect(
                             gfx,
                             pill_x,
@@ -2995,7 +2933,7 @@ unsafe fn paint_sidebar(
                             pill_sz,
                             pill_sz,
                             pill_sz * 0.5,
-                            argb((220.0 * sample.opacity).round() as u8, 255, 255, 255),
+                            argb((255.0 * sample.opacity).round() as u8, 247, 247, 247),
                         );
                     }
                 }
@@ -3063,7 +3001,7 @@ unsafe fn paint_sidebar(
                     let cutout = if light {
                         argb(da, 255, 255, 255)
                     } else {
-                        argb(da, 17, 22, 34)
+                        argb(da, 0, 0, 0)
                     };
                     fill_circle(gfx, dx, dy, dot_r + 1.3 * s, cutout);
                     fill_circle(gfx, dx, dy, dot_r, argb(da, dr, dg, db));
@@ -3093,7 +3031,7 @@ unsafe fn paint_sidebar(
                 let thumb_col = if light {
                     argb(120, 180, 180, 180)
                 } else {
-                    argb(72, 148, 163, 184)
+                    argb(72, 163, 163, 163)
                 };
                 fill_round_rect(
                     gfx,
@@ -3191,69 +3129,6 @@ unsafe fn paint_sidebar(
     vp.scroll_y
 }
 
-fn welcome_card_description(app: AppId, loaded: bool, audio: bool) -> &'static str {
-    match app {
-        AppId::Zalo => {
-            if loaded {
-                "Đang chạy ngầm • Giữ đoạn chat & thông báo"
-            } else {
-                "Giữ nguyên đoạn chat & thông báo tin nhắn"
-            }
-        }
-        AppId::YouTube => {
-            if audio {
-                "Đang phát nhạc nền • Đã chặn quảng cáo"
-            } else if loaded {
-                "Đang mở • Tự giữ nhạc nền khi chuyển tab"
-            } else {
-                "Giữ nhạc nền khi đổi tab • Chặn quảng cáo"
-            }
-        }
-        AppId::Messenger => {
-            if loaded {
-                "Đang chạy ngầm • Chung phiên Facebook"
-            } else {
-                "Chung đăng nhập Facebook • Giữ đoạn chat"
-            }
-        }
-        AppId::Facebook => {
-            if loaded {
-                "Đang mở • Chặn quảng cáo • Ngủ 2p / đóng 5p"
-            } else {
-                "Chặn bài tài trợ • Tự ngủ 2p & đóng 5p"
-            }
-        }
-        AppId::Telegram => {
-            if loaded {
-                "Đang chạy ngầm • Web K siêu nhẹ & thông báo"
-            } else {
-                "Telegram Web K siêu nhẹ • Giữ thông báo"
-            }
-        }
-        AppId::Instagram => {
-            if loaded {
-                "Đang mở • Tự dừng Reels • Ngủ 2p / đóng 5p"
-            } else {
-                "Chặn bài tài trợ • Dừng Reels khi rời tab"
-            }
-        }
-        AppId::Gemini => {
-            if loaded {
-                "Đang mở • Chung Google • Giữ bản nháp AI"
-            } else {
-                "Chung tài khoản Google • Không tự hủy chat"
-            }
-        }
-        AppId::Sheets => {
-            if loaded {
-                "Đang mở • Mở file tại chỗ • Bảo toàn dữ liệu"
-            } else {
-                "Mở file cùng tab • Không tự đóng mất ô sửa"
-            }
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 unsafe fn paint_welcome(
     hdc: HDC,
@@ -3289,34 +3164,17 @@ unsafe fn paint_welcome(
     if !gfx.is_null() {
         GdipSetSmoothingMode(gfx, SmoothingModeAntiAlias);
 
-        if light {
-            // Pure white Airbnb canvas (--color-bg-primary: #FFFFFF)
-            let mut bg_brush = null_mut();
-            GdipCreateSolidFill(argb(255, 255, 255, 255), &mut bg_brush);
-            if !bg_brush.is_null() {
-                GdipFillRectangle(gfx, bg_brush as *mut GpBrush, 0.0, 0.0, w as f32, h as f32);
-                GdipDeleteBrush(bg_brush as *mut GpBrush);
-            }
+        // Pure white (#FFFFFF) in Light mode, pure OLED black (#000000) in Dark mode
+        let mut bg_brush = null_mut();
+        let bg_col = if light {
+            argb(255, 255, 255, 255)
         } else {
-            let bg_rc = RectF {
-                X: 0.0,
-                Y: 0.0,
-                Width: w as f32,
-                Height: h as f32,
-            };
-            let mut bg_brush = null_mut();
-            GdipCreateLineBrushFromRect(
-                &bg_rc,
-                argb(255, 14, 20, 32),
-                argb(255, 9, 13, 22),
-                LinearGradientModeVertical,
-                WrapModeTileFlipXY,
-                &mut bg_brush,
-            );
-            if !bg_brush.is_null() {
-                GdipFillRectangle(gfx, bg_brush as *mut GpBrush, 0.0, 0.0, w as f32, h as f32);
-                GdipDeleteBrush(bg_brush as *mut GpBrush);
-            }
+            argb(255, 0, 0, 0)
+        };
+        GdipCreateSolidFill(bg_col, &mut bg_brush);
+        if !bg_brush.is_null() {
+            GdipFillRectangle(gfx, bg_brush as *mut GpBrush, 0.0, 0.0, w as f32, h as f32);
+            GdipDeleteBrush(bg_brush as *mut GpBrush);
         }
 
         // Draw 8 interactive platform cards using exact Icon/ logos + Rule 1-2 stagger unfold
@@ -3378,7 +3236,7 @@ unsafe fn paint_welcome(
                 }
             } else {
                 let fill_alpha =
-                    ((if is_hover { 34.0 } else { 11.0 }) * sample.opacity).round() as u8;
+                    ((if is_hover { 34.0 } else { 14.0 }) * sample.opacity).round() as u8;
                 let fill_col = if is_hover {
                     argb(fill_alpha, ar, ag, ab)
                 } else {
@@ -3389,7 +3247,7 @@ unsafe fn paint_welcome(
                 } else if loaded {
                     argb((115.0 * sample.opacity).round() as u8, 34, 197, 94)
                 } else {
-                    argb((22.0 * sample.opacity).round() as u8, 255, 255, 255)
+                    argb((28.0 * sample.opacity).round() as u8, 255, 255, 255)
                 };
 
                 fill_round_rect(gfx, rx, ry, rw, rh, 15.0 * s, fill_col);
@@ -3407,30 +3265,21 @@ unsafe fn paint_welcome(
                 );
             }
 
-            let (icon_cx, icon_cy, icon_sz) = if card.vertical_layout {
-                (
-                    rx + 32.0 * s * sample.scale,
-                    ry + 31.0 * s * sample.scale,
-                    32.0 * s * sample.scale * press_scale,
-                )
-            } else {
-                (
-                    rx + 34.0 * s * sample.scale,
-                    ry + rh * 0.5,
-                    32.0 * s * sample.scale * press_scale,
-                )
-            };
+            let base_icon_sz = (base_h.min(base_w) * 0.40).clamp(28.0 * s, 52.0 * s);
+            let icon_cx = rx + rw * 0.5;
+            let icon_cy = ry + rh * 0.5;
+            let icon_sz = base_icon_sz * sample.scale * press_scale;
             draw_brand_icon(gfx, card.app, icon_cx, icon_cy, icon_sz, sample.opacity);
 
             if loaded {
                 let da = (255.0 * sample.opacity).round() as u8;
-                let dot_r = 4.2 * s * sample.scale * press_scale;
+                let dot_r = 4.6 * s * sample.scale * press_scale;
                 let dx = icon_cx + icon_sz * 0.38;
                 let dy = icon_cy + icon_sz * 0.38;
                 let cutout = if light {
                     argb(da, 255, 255, 255)
                 } else {
-                    argb(da, 14, 20, 32)
+                    argb(da, 14, 14, 14)
                 };
                 fill_circle(gfx, dx, dy, dot_r + 1.5 * s, cutout);
                 fill_circle(gfx, dx, dy, dot_r, argb(da, 34, 197, 94));
@@ -3483,35 +3332,23 @@ unsafe fn paint_welcome(
         (if vertical_cards { 28.0 } else { 22.0 } * s).round() as i32,
         FW_BOLD,
     );
-    let card_title_font = create_ui_font((15.5 * s).round() as i32, FW_BOLD);
-    let card_desc_font = create_ui_font((11.8 * s).round() as i32, FW_NORMAL);
     let tag_font = create_ui_font((10.5 * s).round() as i32, FW_SEMIBOLD);
     let hint_font = create_ui_font((11.5 * s).round() as i32, FW_NORMAL);
 
     let title_col = if light {
         gdi_rgb(34, 34, 34)
     } else {
-        gdi_rgb(241, 245, 249)
-    };
-    let card_title_col = if light {
-        gdi_rgb(34, 34, 34)
-    } else {
-        gdi_rgb(248, 250, 252)
-    };
-    let card_desc_col = if light {
-        gdi_rgb(113, 113, 113)
-    } else {
-        gdi_rgb(148, 163, 184)
+        gdi_rgb(245, 245, 245)
     };
     let tag_col = if light {
         gdi_rgb(113, 113, 113)
     } else {
-        gdi_rgb(148, 163, 184)
+        gdi_rgb(163, 163, 163)
     };
     let hint_col = if light {
         gdi_rgb(113, 113, 113)
     } else {
-        gdi_rgb(100, 116, 139)
+        gdi_rgb(120, 120, 120)
     };
 
     let header_title_rc = HitRect {
@@ -3536,8 +3373,6 @@ unsafe fn paint_welcome(
             continue;
         }
         let dy = (sample.offset_y * s).round() as i32;
-        let loaded = state.loaded[card.app.index()];
-        let desc = welcome_card_description(card.app, loaded, state.audio[idx]);
 
         let key_rc = HitRect {
             x: card.rect.x + card.rect.w - (56.0 * s).round() as i32,
@@ -3553,74 +3388,22 @@ unsafe fn paint_welcome(
             tag_col,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
-
-        let (name_rc, desc_rc) = if card.vertical_layout {
-            let pad = (16.0 * s).round() as i32;
-            let text_w = (card.rect.w - pad * 2).max(40);
-            (
-                HitRect {
-                    x: card.rect.x + pad,
-                    y: card.rect.y + dy + (56.0 * s).round() as i32,
-                    w: text_w,
-                    h: (22.0 * s).round() as i32,
-                },
-                HitRect {
-                    x: card.rect.x + pad,
-                    y: card.rect.y + dy + (81.0 * s).round() as i32,
-                    w: text_w,
-                    h: (42.0 * s).round() as i32,
-                },
-            )
-        } else {
-            let text_left = card.rect.x + (64.0 * s).round() as i32;
-            let text_w = (card.rect.w - (76.0 * s).round() as i32).max(40);
-            (
-                HitRect {
-                    x: text_left,
-                    y: card.rect.y + dy + (12.0 * s).round() as i32,
-                    w: (text_w - (48.0 * s).round() as i32).max(32),
-                    h: (22.0 * s).round() as i32,
-                },
-                HitRect {
-                    x: text_left,
-                    y: card.rect.y + dy + (37.0 * s).round() as i32,
-                    w: text_w,
-                    h: (card.rect.h - (44.0 * s).round() as i32).max(20),
-                },
-            )
-        };
-
-        draw_gdi_text(
-            hdc,
-            card.app.name(),
-            name_rc,
-            card_title_font,
-            card_title_col,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-        );
-        draw_gdi_text(
-            hdc,
-            desc,
-            desc_rc,
-            card_desc_font,
-            card_desc_col,
-            DT_LEFT | DT_WORDBREAK,
-        );
     }
 
     let hint_sample = sample_unfold_item(elapsed_ms, AppId::COUNT, reduced_motion);
     if hint_sample.opacity >= 0.2 {
         let pdy = (hint_sample.offset_y * s).round() as i32;
+        let hint_pad = (16.0 * s).round() as i32;
         let hint_rc = HitRect {
-            x: grid_left,
+            x: hint_pad,
             y: (grid_bottom + pdy + (16.0 * s).round() as i32)
                 .min(h - (28.0 * s).round() as i32),
-            w: grid_w,
+            w: (w - hint_pad * 2).max(1),
             h: (22.0 * s).round() as i32,
         };
         draw_gdi_text(
             hdc,
-            "Mẹo: Chuột phải icon để đóng về 0 MB  •  Bấm nút ☀/🌙 để đổi Sáng/Tối  •  Alt + X để ẩn/hiện",
+            "Mẹo: Chuột phải icon để đóng về 0 MB  •  Alt + X để ẩn/hiện",
             hint_rc,
             hint_font,
             hint_col,
@@ -3629,8 +3412,6 @@ unsafe fn paint_welcome(
     }
 
     DeleteObject(title_font);
-    DeleteObject(card_title_font);
-    DeleteObject(card_desc_font);
     DeleteObject(tag_font);
     DeleteObject(hint_font);
 }

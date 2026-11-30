@@ -96,7 +96,7 @@ const APP_NAME: &str = "Social Lite";
 const STARTUP_REG_NAME: &str = "SocialLite";
 const SINGLE_INSTANCE_MUTEX: &str = "Local\\SocialLiteHubSingleInstanceMutex";
 const WAKE_INSTANCE_MSG: &str = "WM_SHOW_SOCIALLITE_INSTANCE";
-const AUTO_CACHE_CLEAN_THRESHOLD_BYTES: u64 = 750 * 1024 * 1024; // 750 MB across 8 platforms
+const AUTO_CACHE_CLEAN_THRESHOLD_BYTES: u64 = 350 * 1024 * 1024; // 350 MB pure browser cache (excludes IndexedDB)
 const TRAY_IDLE_TOOLTIP: &str = "Social Lite (8 nền tảng All-in-One) - Alt + X";
 
 const UPDATE_CONFIG: UpdateConfig = UpdateConfig {

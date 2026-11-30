@@ -225,6 +225,38 @@ pub fn remove_path_best_effort(path: &Path) {
     }
 }
 
+const CACHE_EB_TARGETS: &[&str] = &["GrShaderCache", "GraphiteDawnCache", "ShaderCache"];
+const CACHE_DEFAULT_TARGETS: &[&str] = &[
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    "DawnGraphiteCache",
+    "DawnWebGPUCache",
+    "GrShaderCache",
+    "blob_storage",
+    "File System",
+    // Always remove the ENTIRE Service Worker directory atomically (Database + CacheStorage +
+    // ScriptCache) so Chromium never reads a stale Service Worker Database pointing to wiped
+    // cache files (which causes Google Sheets' "Trouble loading / clear app resources" error).
+    "Service Worker",
+];
+
+/// Measures only purgeable browser cache directories (excluding `IndexedDB`, cookies, and
+/// Local Storage) so large chat databases (e.g. Zalo 900+ MB IndexedDB) never falsely trigger
+/// cache wipes on every startup.
+pub fn get_cache_size_bytes(user_data_dir: &Path) -> u64 {
+    let eb = user_data_dir.join("EBWebView");
+    let default_profile = eb.join("Default");
+    let mut total = 0u64;
+    for rel in CACHE_EB_TARGETS {
+        total = total.saturating_add(get_dir_size_bytes(&eb.join(rel)));
+    }
+    for rel in CACHE_DEFAULT_TARGETS {
+        total = total.saturating_add(get_dir_size_bytes(&default_profile.join(rel)));
+    }
+    total
+}
+
 /// Cleans WebView2 junk/caches according to `mode` while preserving login cookies & Local Storage.
 pub fn cleanup_user_data(
     user_data_dir: &Path,
@@ -233,6 +265,7 @@ pub fn cleanup_user_data(
     auto_cache_threshold_bytes: Option<u64>,
 ) -> (u64, u64) {
     let before = get_dir_size_bytes(user_data_dir);
+    let cache_before = get_cache_size_bytes(user_data_dir);
     let eb = user_data_dir.join("EBWebView");
     let default_profile = eb.join("Default");
 
@@ -261,29 +294,17 @@ pub fn cleanup_user_data(
 
     let purge_caches = match mode {
         CleanupMode::SafeClean | CleanupMode::DeepClean => true,
-        CleanupMode::StartupJunkOnly => auto_cache_threshold_bytes
-            .is_some_and(|threshold| before > threshold),
+        CleanupMode::StartupJunkOnly => {
+            auto_cache_threshold_bytes.is_some_and(|threshold| cache_before > threshold)
+        }
     };
 
     if purge_caches {
-        let cache_eb_targets = ["GrShaderCache", "GraphiteDawnCache", "ShaderCache"];
-        for rel in cache_eb_targets {
+        for rel in CACHE_EB_TARGETS {
             remove_path_best_effort(&eb.join(rel));
         }
 
-        let cache_default_targets = [
-            "Cache",
-            "Code Cache",
-            "GPUCache",
-            "DawnGraphiteCache",
-            "DawnWebGPUCache",
-            "GrShaderCache",
-            "blob_storage",
-            "File System",
-            "Service Worker\\CacheStorage",
-            "Service Worker\\ScriptCache",
-        ];
-        for rel in cache_default_targets {
+        for rel in CACHE_DEFAULT_TARGETS {
             remove_path_best_effort(&default_profile.join(rel));
         }
     }
@@ -696,5 +717,44 @@ mod tests {
         assert_eq!(parse_unread_count("(99+) Messenger"), 99);
         assert_eq!(parse_unread_count("Zalo"), 0);
         assert_eq!(parse_unread_count("(abc) YouTube"), 0);
+    }
+
+    #[test]
+    fn test_startup_cleanup_ignores_indexeddb_size_and_removes_service_worker_atomically() {
+        let root = env::temp_dir().join("lite_core_sw_cleanup_test");
+        let _ = fs::remove_dir_all(&root);
+        let default_dir = root.join("EBWebView").join("Default");
+        let zalo_idb = default_dir
+            .join("IndexedDB")
+            .join("https_chat.zalo.me_0.indexeddb.leveldb");
+        let cache_dir = default_dir.join("Cache");
+        let sw_db = default_dir.join("Service Worker").join("Database");
+        let sw_cs = default_dir.join("Service Worker").join("CacheStorage");
+
+        fs::create_dir_all(&zalo_idb).unwrap();
+        fs::create_dir_all(&cache_dir).unwrap();
+        fs::create_dir_all(&sw_db).unwrap();
+        fs::create_dir_all(&sw_cs).unwrap();
+
+        // Simulate huge Zalo IndexedDB (4096 bytes) vs tiny cache (64 bytes) with threshold = 512 bytes
+        fs::write(zalo_idb.join("data.ldb"), vec![1u8; 4096]).unwrap();
+        fs::write(cache_dir.join("item"), vec![2u8; 32]).unwrap();
+        fs::write(sw_db.join("000003.log"), vec![3u8; 16]).unwrap();
+        fs::write(sw_cs.join("entry"), vec![4u8; 16]).unwrap();
+
+        // StartupJunkOnly MUST NOT purge Cache or Service Worker when only IndexedDB exceeds threshold
+        cleanup_user_data(&root, CleanupMode::StartupJunkOnly, &["zalo.me"], Some(512));
+        assert!(cache_dir.join("item").exists());
+        assert!(sw_db.join("000003.log").exists());
+        assert!(sw_cs.join("entry").exists());
+        assert!(zalo_idb.join("data.ldb").exists());
+
+        // SafeClean MUST remove the ENTIRE Service Worker directory atomically (including Database!)
+        cleanup_user_data(&root, CleanupMode::SafeClean, &["zalo.me"], Some(512));
+        assert!(!default_dir.join("Service Worker").exists());
+        assert!(!cache_dir.exists());
+        assert!(zalo_idb.join("data.ldb").exists());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
