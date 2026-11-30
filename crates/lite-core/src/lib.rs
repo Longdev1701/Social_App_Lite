@@ -1,9 +1,11 @@
 pub mod adblock;
+pub mod config;
 pub mod updater;
+pub mod webview;
 
 use std::collections::HashSet;
 use std::env;
-use std::ffi::OsStr;
+use std::ffi::{c_void, OsStr};
 use std::fs;
 use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::OsStrExt;
@@ -11,11 +13,13 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FALSE, HANDLE, HWND,
 };
+use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileAttributesW, FILE_ATTRIBUTE_COMPRESSED, INVALID_FILE_ATTRIBUTES,
 };
@@ -24,15 +28,20 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::ProcessStatus::{
-    K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    K32EmptyWorkingSet, K32GetPerformanceInfo, K32GetProcessMemoryInfo, K32QueryWorkingSet,
+    PERFORMANCE_INFORMATION, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
 };
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
     HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, GetCurrentProcess, GetCurrentProcessId, OpenProcess, SetProcessWorkingSetSize,
-    PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA, PROCESS_VM_READ,
+    CreateMutexW, GetCurrentProcess, GetCurrentProcessId, OpenProcess, SetPriorityClass,
+    SetProcessInformation, SetProcessWorkingSetSize, ProcessPowerThrottling, IDLE_PRIORITY_CLASS,
+    NORMAL_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+    PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_INFORMATION, PROCESS_SET_INFORMATION,
+    PROCESS_SET_QUOTA, PROCESS_VM_READ,
 };
 use windows_sys::Win32::UI::Shell::{
     ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO,
@@ -97,6 +106,48 @@ pub fn open_in_default_browser(url: &str) {
             null(),
             null(),
             SW_SHOW,
+        );
+    }
+}
+
+pub fn open_folder_in_explorer(dir: &Path) {
+    let verb = to_wide("open");
+    let target = to_wide(&dir.to_string_lossy());
+    unsafe {
+        ShellExecuteW(
+            null_mut(),
+            verb.as_ptr(),
+            target.as_ptr(),
+            null(),
+            null(),
+            SW_SHOW,
+        );
+    }
+}
+
+/// Synchronizes the native Windows 10/11 window title bar frame with Dark or Light mode via DWM.
+/// Uses `DWMWA_USE_IMMERSIVE_DARK_MODE` (20) with automatic fallback to pre-20H1 attribute (19).
+///
+/// # Safety
+/// `hwnd` must be a valid top-level window handle (or null, in which case this is a no-op).
+pub unsafe fn apply_window_titlebar_theme(hwnd: HWND, dark_mode: bool) {
+    if hwnd.is_null() {
+        return;
+    }
+    let val: i32 = if dark_mode { 1 } else { 0 };
+    let hr = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+        (&val as *const i32).cast::<c_void>(),
+        size_of::<i32>() as u32,
+    );
+    if hr < 0 {
+        // Windows 10 1903/1909 fallback attribute ID = 19
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            19,
+            (&val as *const i32).cast::<c_void>(),
+            size_of::<i32>() as u32,
         );
     }
 }
@@ -176,6 +227,38 @@ pub fn remove_path_best_effort(path: &Path) {
     }
 }
 
+const CACHE_EB_TARGETS: &[&str] = &["GrShaderCache", "GraphiteDawnCache", "ShaderCache"];
+const CACHE_DEFAULT_TARGETS: &[&str] = &[
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    "DawnGraphiteCache",
+    "DawnWebGPUCache",
+    "GrShaderCache",
+    "blob_storage",
+    "File System",
+    // Always remove the ENTIRE Service Worker directory atomically (Database + CacheStorage +
+    // ScriptCache) so Chromium never reads a stale Service Worker Database pointing to wiped
+    // cache files (which causes Google Sheets' "Trouble loading / clear app resources" error).
+    "Service Worker",
+];
+
+/// Measures only purgeable browser cache directories (excluding `IndexedDB`, cookies, and
+/// Local Storage) so large chat databases (e.g. Zalo 900+ MB IndexedDB) never falsely trigger
+/// cache wipes on every startup.
+pub fn get_cache_size_bytes(user_data_dir: &Path) -> u64 {
+    let eb = user_data_dir.join("EBWebView");
+    let default_profile = eb.join("Default");
+    let mut total = 0u64;
+    for rel in CACHE_EB_TARGETS {
+        total = total.saturating_add(get_dir_size_bytes(&eb.join(rel)));
+    }
+    for rel in CACHE_DEFAULT_TARGETS {
+        total = total.saturating_add(get_dir_size_bytes(&default_profile.join(rel)));
+    }
+    total
+}
+
 /// Cleans WebView2 junk/caches according to `mode` while preserving login cookies & Local Storage.
 pub fn cleanup_user_data(
     user_data_dir: &Path,
@@ -184,6 +267,7 @@ pub fn cleanup_user_data(
     auto_cache_threshold_bytes: Option<u64>,
 ) -> (u64, u64) {
     let before = get_dir_size_bytes(user_data_dir);
+    let cache_before = get_cache_size_bytes(user_data_dir);
     let eb = user_data_dir.join("EBWebView");
     let default_profile = eb.join("Default");
 
@@ -212,29 +296,17 @@ pub fn cleanup_user_data(
 
     let purge_caches = match mode {
         CleanupMode::SafeClean | CleanupMode::DeepClean => true,
-        CleanupMode::StartupJunkOnly => auto_cache_threshold_bytes
-            .is_some_and(|threshold| before > threshold),
+        CleanupMode::StartupJunkOnly => {
+            auto_cache_threshold_bytes.is_some_and(|threshold| cache_before > threshold)
+        }
     };
 
     if purge_caches {
-        let cache_eb_targets = ["GrShaderCache", "GraphiteDawnCache", "ShaderCache"];
-        for rel in cache_eb_targets {
+        for rel in CACHE_EB_TARGETS {
             remove_path_best_effort(&eb.join(rel));
         }
 
-        let cache_default_targets = [
-            "Cache",
-            "Code Cache",
-            "GPUCache",
-            "DawnGraphiteCache",
-            "DawnWebGPUCache",
-            "GrShaderCache",
-            "blob_storage",
-            "File System",
-            "Service Worker\\CacheStorage",
-            "Service Worker\\ScriptCache",
-        ];
-        for rel in cache_default_targets {
+        for rel in CACHE_DEFAULT_TARGETS {
             remove_path_best_effort(&default_profile.join(rel));
         }
     }
@@ -328,26 +400,191 @@ pub fn trim_all_processes_memory() {
     }
 }
 
+/// Applies or clears Windows Efficiency Mode (EcoQoS) on a single process handle.
+///
+/// - On Windows 11: enables `PROCESS_POWER_THROTTLING_EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION`
+///   together with `IDLE_PRIORITY_CLASS` (triggers the green leaf Efficiency Mode in Task Manager
+///   and stops background Chromium from holding the 1 ms system timer resolution).
+/// - On Windows 10: gracefully falls back to `PROCESS_POWER_THROTTLING_EXECUTION_SPEED` when
+///   `IGNORE_TIMER_RESOLUTION` returns `ERROR_INVALID_PARAMETER`.
+unsafe fn apply_efficiency_mode_to_handle(handle: HANDLE, enabled: bool) {
+    let full_mask =
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+    let fallback_mask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+
+    if enabled {
+        let win11_state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: full_mask,
+            StateMask: full_mask,
+        };
+        let ok = SetProcessInformation(
+            handle,
+            ProcessPowerThrottling,
+            (&win11_state as *const PROCESS_POWER_THROTTLING_STATE).cast::<c_void>(),
+            size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        );
+        if ok == FALSE {
+            // Windows 10 fallback: IGNORE_TIMER_RESOLUTION is Windows 11+ only
+            let win10_state = PROCESS_POWER_THROTTLING_STATE {
+                Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                ControlMask: fallback_mask,
+                StateMask: fallback_mask,
+            };
+            let _ = SetProcessInformation(
+                handle,
+                ProcessPowerThrottling,
+                (&win10_state as *const PROCESS_POWER_THROTTLING_STATE).cast::<c_void>(),
+                size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+            );
+        }
+        let _ = SetPriorityClass(handle, IDLE_PRIORITY_CLASS);
+    } else {
+        // Restore NORMAL priority first so the UI thread wakes up immediately on show
+        let _ = SetPriorityClass(handle, NORMAL_PRIORITY_CLASS);
+        let win11_clear = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: full_mask,
+            StateMask: 0,
+        };
+        let ok = SetProcessInformation(
+            handle,
+            ProcessPowerThrottling,
+            (&win11_clear as *const PROCESS_POWER_THROTTLING_STATE).cast::<c_void>(),
+            size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        );
+        if ok == FALSE {
+            let win10_clear = PROCESS_POWER_THROTTLING_STATE {
+                Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                ControlMask: fallback_mask,
+                StateMask: 0,
+            };
+            let _ = SetProcessInformation(
+                handle,
+                ProcessPowerThrottling,
+                (&win10_clear as *const PROCESS_POWER_THROTTLING_STATE).cast::<c_void>(),
+                size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+            );
+        }
+    }
+}
+
+/// Enables or disables Windows Efficiency Mode (EcoQoS) across the current Rust process and all
+/// child `msedgewebview2.exe` processes.
+///
+/// **Callers must ensure:**
+/// - Only pass `enabled = true` when the window is hidden/minimized AND no audio is playing.
+/// - Call `set_all_processes_efficiency_mode(false)` synchronously BEFORE showing the window again.
+/// - Re-apply periodically while hidden so late-spawned WebView2 child processes also enter EcoQoS.
+pub fn set_all_processes_efficiency_mode(enabled: bool) {
+    unsafe {
+        apply_efficiency_mode_to_handle(GetCurrentProcess(), enabled);
+
+        let root_pid = GetCurrentProcessId();
+        for pid in get_child_pids(root_pid) {
+            let h = OpenProcess(
+                PROCESS_SET_INFORMATION | PROCESS_QUERY_INFORMATION,
+                FALSE,
+                pid,
+            );
+            if !h.is_null() {
+                apply_efficiency_mode_to_handle(h, enabled);
+                CloseHandle(h);
+            }
+        }
+    }
+}
+
+const PSAPI_WS_SHARED_BIT: usize = 1usize << 8;
+const MAX_WS_QUERY_ENTRIES: usize = 4 * 1024 * 1024; // 16 GB working-set safety cap
+
+fn system_page_size_bytes() -> u64 {
+    static PAGE_SIZE: OnceLock<u64> = OnceLock::new();
+    *PAGE_SIZE.get_or_init(|| unsafe {
+        let mut info: PERFORMANCE_INFORMATION = zeroed();
+        info.cb = size_of::<PERFORMANCE_INFORMATION>() as u32;
+        if K32GetPerformanceInfo(&mut info, info.cb) != FALSE && info.PageSize > 0 {
+            info.PageSize as u64
+        } else {
+            4096
+        }
+    })
+}
+
+/// Fallback for older Windows 10 (<2004) builds that do not support `PROCESS_MEMORY_COUNTERS_EX2`:
+/// walks the process working set via `K32QueryWorkingSet` and counts only non-shared (private)
+/// pages so shared DLLs (`msedge.dll`, system DLLs) are never double-counted.
+unsafe fn query_private_ws_via_working_set_blocks(handle: HANDLE) -> Option<u64> {
+    let mut cap: usize = 4096;
+    for _ in 0..3 {
+        let mut buf: Vec<usize> = vec![0; cap + 1];
+        let cb = (buf.len() * size_of::<usize>()) as u32;
+        if K32QueryWorkingSet(handle, buf.as_mut_ptr().cast::<c_void>(), cb) != FALSE {
+            let count = buf[0].min(cap);
+            let private_pages = buf[1..=count]
+                .iter()
+                .filter(|&&block| (block & PSAPI_WS_SHARED_BIT) == 0)
+                .count() as u64;
+            return Some(private_pages.saturating_mul(system_page_size_bytes()));
+        }
+        let needed = buf[0];
+        if needed == 0 || needed > MAX_WS_QUERY_ENTRIES {
+            return None;
+        }
+        // Add headroom because working set size can grow between the two syscalls.
+        cap = needed.saturating_add(1024).min(MAX_WS_QUERY_ENTRIES);
+    }
+    None
+}
+
+/// Queries a process's **Private Working Set** in bytes — the exact metric Windows Task Manager
+/// displays in its "Memory" column — so shared DLLs (`msedge.dll` ~150-200 MB) mapped across
+/// 10+ `msedgewebview2.exe` child processes are NOT counted repeatedly.
+///
+/// Strategy:
+/// 1. Fast O(1) kernel query via `K32GetProcessMemoryInfo` with `PROCESS_MEMORY_COUNTERS_EX2`
+///    (`PrivateWorkingSetSize`, supported on Windows 10 2004+ & Windows 11).
+/// 2. Exact `K32QueryWorkingSet` non-shared page count on older Windows 10 builds.
+/// 3. Last-resort fallback to `PROCESS_MEMORY_COUNTERS.WorkingSetSize`.
+unsafe fn query_process_private_ws_bytes(handle: HANDLE) -> Option<u64> {
+    let mut pmc_ex2: PROCESS_MEMORY_COUNTERS_EX2 = zeroed();
+    pmc_ex2.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+    if K32GetProcessMemoryInfo(
+        handle,
+        (&mut pmc_ex2 as *mut PROCESS_MEMORY_COUNTERS_EX2).cast::<PROCESS_MEMORY_COUNTERS>(),
+        pmc_ex2.cb,
+    ) != FALSE
+        && pmc_ex2.PrivateWorkingSetSize > 0
+    {
+        return Some(pmc_ex2.PrivateWorkingSetSize as u64);
+    }
+
+    if let Some(private_ws) = query_private_ws_via_working_set_blocks(handle) {
+        return Some(private_ws);
+    }
+
+    let mut pmc: PROCESS_MEMORY_COUNTERS = zeroed();
+    pmc.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    if K32GetProcessMemoryInfo(handle, &mut pmc, pmc.cb) != FALSE {
+        return Some(pmc.WorkingSetSize as u64);
+    }
+    None
+}
+
+/// Returns `(self_mb, total_mb)` measured as **Private Working Set** (matching Windows Task
+/// Manager's "Memory" column) across the Rust host process and all descendant `msedgewebview2.exe`
+/// processes.
 pub fn get_total_ram_mb() -> (f64, f64) {
     unsafe {
-        let mut self_bytes: usize = 0;
-        let mut total_bytes: usize = 0;
-        let mut pmc: PROCESS_MEMORY_COUNTERS = zeroed();
-        pmc.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-
-        if K32GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) != FALSE {
-            self_bytes = pmc.WorkingSetSize;
-            total_bytes += pmc.WorkingSetSize;
-        }
+        let self_bytes = query_process_private_ws_bytes(GetCurrentProcess()).unwrap_or(0);
+        let mut total_bytes: u64 = self_bytes;
 
         let root_pid = GetCurrentProcessId();
         for pid in get_child_pids(root_pid) {
             let h = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
             if !h.is_null() {
-                let mut child_pmc: PROCESS_MEMORY_COUNTERS = zeroed();
-                child_pmc.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-                if K32GetProcessMemoryInfo(h, &mut child_pmc, child_pmc.cb) != FALSE {
-                    total_bytes += child_pmc.WorkingSetSize;
+                if let Some(child_bytes) = query_process_private_ws_bytes(h) {
+                    total_bytes = total_bytes.saturating_add(child_bytes);
                 }
                 CloseHandle(h);
             }
@@ -552,5 +789,79 @@ mod tests {
         assert_eq!(parse_unread_count("(99+) Messenger"), 99);
         assert_eq!(parse_unread_count("Zalo"), 0);
         assert_eq!(parse_unread_count("(abc) YouTube"), 0);
+    }
+
+    #[test]
+    fn test_startup_cleanup_ignores_indexeddb_size_and_removes_service_worker_atomically() {
+        let root = env::temp_dir().join("lite_core_sw_cleanup_test");
+        let _ = fs::remove_dir_all(&root);
+        let default_dir = root.join("EBWebView").join("Default");
+        let zalo_idb = default_dir
+            .join("IndexedDB")
+            .join("https_chat.zalo.me_0.indexeddb.leveldb");
+        let cache_dir = default_dir.join("Cache");
+        let sw_db = default_dir.join("Service Worker").join("Database");
+        let sw_cs = default_dir.join("Service Worker").join("CacheStorage");
+
+        fs::create_dir_all(&zalo_idb).unwrap();
+        fs::create_dir_all(&cache_dir).unwrap();
+        fs::create_dir_all(&sw_db).unwrap();
+        fs::create_dir_all(&sw_cs).unwrap();
+
+        // Simulate huge Zalo IndexedDB (4096 bytes) vs tiny cache (64 bytes) with threshold = 512 bytes
+        fs::write(zalo_idb.join("data.ldb"), vec![1u8; 4096]).unwrap();
+        fs::write(cache_dir.join("item"), vec![2u8; 32]).unwrap();
+        fs::write(sw_db.join("000003.log"), vec![3u8; 16]).unwrap();
+        fs::write(sw_cs.join("entry"), vec![4u8; 16]).unwrap();
+
+        // StartupJunkOnly MUST NOT purge Cache or Service Worker when only IndexedDB exceeds threshold
+        cleanup_user_data(&root, CleanupMode::StartupJunkOnly, &["zalo.me"], Some(512));
+        assert!(cache_dir.join("item").exists());
+        assert!(sw_db.join("000003.log").exists());
+        assert!(sw_cs.join("entry").exists());
+        assert!(zalo_idb.join("data.ldb").exists());
+
+        // SafeClean MUST remove the ENTIRE Service Worker directory atomically (including Database!)
+        cleanup_user_data(&root, CleanupMode::SafeClean, &["zalo.me"], Some(512));
+        assert!(!default_dir.join("Service Worker").exists());
+        assert!(!cache_dir.exists());
+        assert!(zalo_idb.join("data.ldb").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_private_working_set_measurement_excludes_shared_dlls() {
+        let (self_mb, total_mb) = get_total_ram_mb();
+        assert!(self_mb > 0.0, "expected positive self Private Working Set, got {self_mb}");
+        assert!(
+            total_mb >= self_mb,
+            "expected total RAM ({total_mb}) >= self RAM ({self_mb})"
+        );
+
+        unsafe {
+            let handle = GetCurrentProcess();
+            let private_ws = query_process_private_ws_bytes(handle)
+                .expect("query_process_private_ws_bytes should succeed for current process");
+
+            let mut pmc: PROCESS_MEMORY_COUNTERS = zeroed();
+            pmc.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            assert_ne!(K32GetProcessMemoryInfo(handle, &mut pmc, pmc.cb), FALSE);
+            assert!(
+                private_ws > 0 && private_ws < pmc.WorkingSetSize as u64,
+                "Private Working Set ({private_ws}) must be strictly smaller than total WorkingSetSize ({}) because shared OS DLLs are excluded",
+                pmc.WorkingSetSize
+            );
+
+            // Also verify the K32QueryWorkingSet fallback returns a matching Private Working Set
+            let fallback_ws = query_private_ws_via_working_set_blocks(handle)
+                .expect("K32QueryWorkingSet fallback should succeed on current process");
+            let diff = private_ws.abs_diff(fallback_ws);
+            let tolerance = (private_ws / 5).max(2 * 1024 * 1024);
+            assert!(
+                diff <= tolerance,
+                "EX2 PrivateWorkingSetSize ({private_ws}) and K32QueryWorkingSet fallback ({fallback_ws}) diverged by {diff} bytes"
+            );
+        }
     }
 }

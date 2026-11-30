@@ -1,4 +1,6 @@
 use lite_core::adblock;
+use lite_core::config::TrackingPreventionLevel;
+use lite_core::webview as core_webview;
 use lite_core::{extract_url_host, host_matches_any};
 use tao::event_loop::EventLoopProxy;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -32,6 +34,7 @@ pub fn attach_com_handlers(
     webview: &WebView,
     app: AppId,
     generation: u64,
+    tracking: TrackingPreventionLevel,
     proxy: EventLoopProxy<UserEvent>,
 ) {
     let controller = webview.controller();
@@ -39,8 +42,26 @@ pub fn attach_com_handlers(
         return;
     };
 
-    // 1. Native network-level AdBlock (blocks googlesyndication, doubleclick, adtima, trackers)
-    adblock::attach_network_adblock(&core);
+    // 0. Lean WebView2 COM settings & profile (SmartScreen off, Autofill/Password off, HostObjects off, Tracking Prevention)
+    core_webview::apply_lean_settings(&core, tracking);
+
+    // 0b. Strip wry's non-configurable `window.ipc` global before registering our init scripts
+    //     or navigating (fixes Google Sheets Homescreen `SyntaxError: Identifier 'ipc' has already been declared`).
+    core_webview::strip_wry_ipc_global(&core);
+    for script in app.init_scripts() {
+        core_webview::add_init_script(&core, script);
+    }
+    if !adblock::is_adblock_enabled() {
+        core_webview::add_init_script(
+            &core,
+            "if (window.__slSetAdBlock) window.__slSetAdBlock(false);",
+        );
+    }
+
+    // 1. Native network-level AdBlock (only on ad-bearing platforms; skips Google Sheets/Gemini/Telegram)
+    if app.uses_network_adblock() {
+        adblock::attach_network_adblock(&core);
+    }
 
     // 2. Fullscreen handler (hides native sidebar + enters borderless fullscreen on video)
     let fs_proxy = proxy.clone();
@@ -138,6 +159,29 @@ pub fn current_url(webview: &WebView) -> Option<String> {
     None
 }
 
+/// Navigates an existing WebView2 instance in-place via COM `Navigate()` (used both for initial
+/// load after stripping `wry`'s `window.ipc` script and for Google Sheets spreadsheet links that
+/// otherwise call `window.open(..., "_blank")`).
+pub fn navigate(webview: &WebView, url: &str) {
+    let controller = webview.controller();
+    if let Ok(core) = unsafe { controller.CoreWebView2() } {
+        core_webview::navigate(&core, url);
+    }
+}
+
+/// Navigates back one entry in the WebView2 history stack if possible (helpful after opening a
+/// Google Sheet file in-place to return to the Sheets home list).
+pub fn go_back(webview: &WebView) -> bool {
+    let controller = webview.controller();
+    if let Ok(core) = unsafe { controller.CoreWebView2() } {
+        let mut can_back = BOOL(0);
+        if unsafe { core.CanGoBack(&mut can_back) }.is_ok() && can_back.as_bool() {
+            return unsafe { core.GoBack() }.is_ok();
+        }
+    }
+    false
+}
+
 /// Synchronizes live JS cosmetic adblock state without forcing a page reload.
 pub fn sync_adblock_js(webview: &WebView, enabled: bool) {
     let js = format!("window.__slSetAdBlock && window.__slSetAdBlock({});", enabled);
@@ -149,11 +193,7 @@ pub fn is_playing_audio(webview: &WebView) -> bool {
     let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
         return false;
     };
-    let Ok(wv8) = core.cast::<ICoreWebView2_8>() else {
-        return false;
-    };
-    let mut playing = BOOL(0);
-    unsafe { wv8.IsDocumentPlayingAudio(&mut playing).is_ok() && playing.as_bool() }
+    core_webview::is_core_playing_audio(&core)
 }
 
 pub fn is_muted(webview: &WebView) -> bool {

@@ -496,6 +496,110 @@ pub const ZALO_ADBLOCK_SCRIPT: &str = r##"
 })();
 "##;
 
+/// Instagram Sponsored / Ad post blocker (strictly scoped to `instagram.com`).
+/// Hides Sponsored ("Sponsored" / "Được tài trợ" / "Quảng cáo") feed & Reels ad cards
+/// and unloads their `<video>`/`<audio>` decoders immediately to save RAM & GPU.
+pub const INSTAGRAM_ADBLOCK_SCRIPT: &str = r##"
+(function() {
+    if (!location.hostname.endsWith('instagram.com')) return;
+    if (window.__slIgAdBlockInstalled) return;
+    window.__slIgAdBlockInstalled = true;
+    window.__slAdBlockEnabled = true;
+
+    const CSS_ID = '__sl-ig-adblock-css';
+    const CSS_TEXT = `
+        [data-sl-ad="1"] {
+            display: none !important;
+            content-visibility: hidden !important;
+        }
+    `;
+
+    const applyCss = () => {
+        const existing = document.getElementById(CSS_ID);
+        if (!window.__slAdBlockEnabled) {
+            if (existing) existing.remove();
+            document.querySelectorAll('[data-sl-ad="1"]').forEach((el) => el.removeAttribute('data-sl-ad'));
+            return;
+        }
+        if (existing) return;
+        const style = document.createElement('style');
+        style.id = CSS_ID;
+        style.textContent = CSS_TEXT;
+        (document.head || document.documentElement).appendChild(style);
+    };
+
+    const isSponsoredLabel = (s) => {
+        return s === 'sponsored' || s === 'được tài trợ' || s === 'quảng cáo' || s === 'paid partnership';
+    };
+
+    const neutralizeAdNode = (node) => {
+        if (!node || node.getAttribute('data-sl-ad') === '1') return;
+        node.setAttribute('data-sl-ad', '1');
+        try {
+            node.querySelectorAll('video, audio').forEach((m) => {
+                try {
+                    m.pause();
+                    m.removeAttribute('src');
+                    m.load();
+                } catch (_) {}
+            });
+        } catch (_) {}
+    };
+
+    const scanAds = () => {
+        if (!window.__slAdBlockEnabled) return;
+        try {
+            const articles = document.querySelectorAll('article');
+            for (let i = 0; i < articles.length; i++) {
+                const art = articles[i];
+                if (art.getAttribute('data-sl-ad') === '1') continue;
+
+                const header = art.querySelector('header') || art;
+                const spans = header.querySelectorAll('span, a');
+                const limit = Math.min(spans.length, 16);
+                for (let j = 0; j < limit; j++) {
+                    const txt = (spans[j].textContent || '').trim().toLowerCase();
+                    if (isSponsoredLabel(txt)) {
+                        neutralizeAdNode(art);
+                        break;
+                    }
+                }
+            }
+        } catch (_) {}
+    };
+
+    let timer = null;
+    const scheduleScan = () => {
+        if (timer) return;
+        timer = setTimeout(() => {
+            timer = null;
+            scanAds();
+        }, 350);
+    };
+
+    window.__slSetAdBlock = (enabled) => {
+        window.__slAdBlockEnabled = !!enabled;
+        applyCss();
+        if (window.__slAdBlockEnabled) scanAds();
+    };
+
+    const start = () => {
+        applyCss();
+        scanAds();
+        const mo = new MutationObserver(scheduleScan);
+        if (document.body) {
+            mo.observe(document.body, { childList: true, subtree: true });
+        }
+    };
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', start);
+    } else {
+        start();
+    }
+})();
+"##;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,12 +616,27 @@ mod tests {
                 "Must not block Facebook/Messenger media CDN: {pattern}"
             );
             assert!(
+                !pattern.contains("cdninstagram.com") && !pattern.contains("instagram.com"),
+                "Must not block Instagram media CDN or app: {pattern}"
+            );
+            assert!(
+                !pattern.contains("telegram.org"),
+                "Must not block Telegram Web: {pattern}"
+            );
+            assert!(
                 !pattern.contains("zadn.vn") && !pattern.contains("zdn.vn"),
                 "Must not block Zalo image CDN: {pattern}"
             );
             assert!(
-                !pattern.contains("accounts.google.com"),
-                "Must not block Google OAuth login: {pattern}"
+                !pattern.contains("accounts.google.com")
+                    && !pattern.contains("apis.google.com")
+                    && !pattern.contains("gstatic.com")
+                    && !pattern.contains("googleusercontent.com")
+                    && !pattern.contains("gemini.google.com")
+                    && !pattern.contains("docs.google.com")
+                    && !pattern.contains("drive.google.com")
+                    && !pattern.contains("sheets.googleapis.com"),
+                "Must not block Google Auth, Gemini, or Google Sheets infrastructure: {pattern}"
             );
         }
         assert!(AD_URL_FILTERS.iter().any(|p| p.contains("doubleclick.net")));

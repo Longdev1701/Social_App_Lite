@@ -11,29 +11,37 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use lite_core::adblock;
+use lite_core::config::{
+    build_browser_args, AppConfig, BrowserArgsProfile, TrackingPreventionLevel,
+};
 use lite_core::updater::{self, ReleaseInfo, UpdateConfig};
+use lite_core::webview as core_webview;
 use lite_core::{
     acquire_single_instance_mutex, cleanup_user_data, ensure_ntfs_compression_async,
     extract_url_host, get_dir_size_bytes, get_total_ram_mb, host_matches_any, is_startup_enabled,
-    load_app_icon, open_in_default_browser, parse_unread_count, remove_tray_icon, setup_tray_icon,
-    show_tray_balloon, show_webview2_missing_dialog, to_wide, toggle_startup,
-    trim_all_processes_memory, update_tray_tooltip, CleanupMode,
+    load_app_icon, open_folder_in_explorer, open_in_default_browser, parse_unread_count,
+    remove_tray_icon, set_all_processes_efficiency_mode, setup_tray_icon, show_tray_balloon,
+    show_webview2_missing_dialog, to_wide, toggle_startup, trim_all_processes_memory,
+    update_tray_tooltip, CleanupMode,
 };
 use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::WindowExtWindows;
 use tao::window::WindowBuilder;
-use wry::{MemoryUsageLevel, WebContext, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
+use wry::{
+    MemoryUsageLevel, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
+    WebViewExtWindows,
+};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_ALT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallWindowProcW, CreatePopupMenu, DestroyMenu, GetCursorPos, MessageBoxW,
     PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
     ShowWindow, TrackPopupMenu, GWLP_WNDPROC, ICON_BIG, ICON_SMALL, IDNO, IDYES, MB_ICONERROR,
     MB_ICONINFORMATION, MB_ICONQUESTION, MB_YESNO, MB_YESNOCANCEL, MF_CHECKED, MF_GRAYED,
-    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SW_HIDE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN,
+    MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SW_HIDE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN,
     TPM_LEFTALIGN, TPM_RETURNCMD, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_SETICON,
     WM_USER, WNDPROC,
 };
@@ -44,6 +52,10 @@ enum UserEvent {
     ShowWindow,
     ReloadPage,
     ToggleAdBlock,
+    ToggleDisableGpu,
+    ToggleLowRamMode,
+    ToggleStrictTracking,
+    OpenConfigFolder,
     TrimRamNow,
     CleanDiskStorage,
     CheckForUpdates,
@@ -80,6 +92,10 @@ const IDM_ADBLOCK: usize = 2008;
 const IDM_RAM_CLEAN: usize = 2002;
 const IDM_DISK_CLEAN: usize = 2003;
 const IDM_RELOAD: usize = 2004;
+const IDM_OPT_DISABLE_GPU: usize = 2009;
+const IDM_OPT_LOW_RAM: usize = 2010;
+const IDM_OPT_STRICT_TRACK: usize = 2011;
+const IDM_OPT_CONFIG_DIR: usize = 2012;
 const IDM_UPDATE: usize = 2005;
 const IDM_STARTUP: usize = 2006;
 const IDM_EXIT: usize = 2007;
@@ -93,8 +109,45 @@ static IS_UPDATING: AtomicBool = AtomicBool::new(false);
 static LAST_UNREAD: AtomicU32 = AtomicU32::new(0);
 static EVENT_PROXY: OnceLock<EventLoopProxy<UserEvent>> = OnceLock::new();
 static USER_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+static APP_DIR: OnceLock<PathBuf> = OnceLock::new();
+static CONFIG_PATH: OnceLock<PathBuf> = OnceLock::new();
+static APP_CONFIG: OnceLock<Mutex<AppConfig>> = OnceLock::new();
 static LATEST_UPDATE: Mutex<Option<ReleaseInfo>> = Mutex::new(None);
 static LAST_UPDATE_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+fn current_app_config() -> AppConfig {
+    APP_CONFIG
+        .get()
+        .and_then(|m| m.lock().ok().map(|g| g.clone()))
+        .unwrap_or_default()
+}
+
+fn is_zalo_playing_audio(webview: &WebView) -> bool {
+    let Ok(core) = (unsafe { webview.controller().CoreWebView2() }) else {
+        return false;
+    };
+    core_webview::is_core_playing_audio(&core)
+}
+
+fn restart_self_with_arg(
+    hwnd: HWND,
+    instance_mutex: HANDLE,
+    arg: &str,
+    control_flow: &mut ControlFlow,
+) {
+    set_all_processes_efficiency_mode(false);
+    if let Ok(exe) = env::current_exe() {
+        let _ = Command::new(exe).arg(arg).spawn();
+        unsafe {
+            let _ = UnregisterHotKey(hwnd, HOTKEY_ALT_Z);
+            remove_tray_icon(hwnd, TRAY_UID);
+            if !instance_mutex.is_null() {
+                CloseHandle(instance_mutex);
+            }
+        }
+        *control_flow = ControlFlow::Exit;
+    }
+}
 
 fn is_zalo_or_internal_url(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
@@ -161,6 +214,45 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
     AppendMenuW(hmenu, MF_STRING, IDM_RAM_CLEAN, ram_info_str.as_ptr());
     AppendMenuW(hmenu, MF_STRING, IDM_DISK_CLEAN, disk_info_str.as_ptr());
     AppendMenuW(hmenu, MF_STRING, IDM_RELOAD, reload_str.as_ptr());
+
+    // Phase 3 advanced optimization submenu (GPU / Low-RAM V8 / Strict Tracking / config.ini)
+    let opt_menu = CreatePopupMenu();
+    if !opt_menu.is_null() {
+        let cfg = current_app_config();
+        let no_gpu_str = to_wide("Tắt GPU tiết kiệm RAM (--disable-gpu, khởi động lại)");
+        let low_ram_str = to_wide("Chế độ Low-RAM (V8 Heap 256 MB + optimize-for-size, khởi động lại)");
+        let strict_str = to_wide("Chống theo dõi mức Strict (khởi động lại)");
+        let cfg_dir_str = to_wide("Mở thư mục cấu hình (config.ini / WebView2 Fixed Version)");
+        let opt_label = to_wide("⚙ Tối ưu nâng cao (GPU / V8 Heap / Tracking)");
+
+        AppendMenuW(
+            opt_menu,
+            MF_STRING | if cfg.disable_gpu { MF_CHECKED } else { MF_UNCHECKED },
+            IDM_OPT_DISABLE_GPU,
+            no_gpu_str.as_ptr(),
+        );
+        AppendMenuW(
+            opt_menu,
+            MF_STRING | if cfg.low_ram_mode { MF_CHECKED } else { MF_UNCHECKED },
+            IDM_OPT_LOW_RAM,
+            low_ram_str.as_ptr(),
+        );
+        AppendMenuW(
+            opt_menu,
+            MF_STRING
+                | if cfg.tracking_prevention == TrackingPreventionLevel::Strict {
+                    MF_CHECKED
+                } else {
+                    MF_UNCHECKED
+                },
+            IDM_OPT_STRICT_TRACK,
+            strict_str.as_ptr(),
+        );
+        AppendMenuW(opt_menu, MF_SEPARATOR, 0, null());
+        AppendMenuW(opt_menu, MF_STRING, IDM_OPT_CONFIG_DIR, cfg_dir_str.as_ptr());
+        AppendMenuW(hmenu, MF_POPUP, opt_menu as usize, opt_label.as_ptr());
+    }
+
     AppendMenuW(hmenu, MF_STRING, IDM_UPDATE, update_str.as_ptr());
 
     let startup_flags = if is_startup_enabled(STARTUP_REG_NAME) {
@@ -204,6 +296,18 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
             }
             IDM_RELOAD => {
                 let _ = proxy.send_event(UserEvent::ReloadPage);
+            }
+            IDM_OPT_DISABLE_GPU => {
+                let _ = proxy.send_event(UserEvent::ToggleDisableGpu);
+            }
+            IDM_OPT_LOW_RAM => {
+                let _ = proxy.send_event(UserEvent::ToggleLowRamMode);
+            }
+            IDM_OPT_STRICT_TRACK => {
+                let _ = proxy.send_event(UserEvent::ToggleStrictTracking);
+            }
+            IDM_OPT_CONFIG_DIR => {
+                let _ = proxy.send_event(UserEvent::OpenConfigFolder);
             }
             IDM_UPDATE => {
                 let _ = proxy.send_event(UserEvent::CheckForUpdates);
@@ -277,12 +381,15 @@ fn main() {
     let start_minimized = args.iter().any(|a| a.eq_ignore_ascii_case("--minimized"));
     let clean_safe_mode = args.iter().any(|a| a.eq_ignore_ascii_case("--clean-safe"));
     let clean_deep_mode = args.iter().any(|a| a.eq_ignore_ascii_case("--clean-deep"));
+    let restarted_config = args
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case("--restarted-config"));
     let updated_to_tag = args
         .windows(2)
         .find(|w| w[0].eq_ignore_ascii_case("--updated-to"))
         .map(|w| w[1].clone());
     let is_restart_clean = clean_safe_mode || clean_deep_mode;
-    let wait_for_previous = is_restart_clean || updated_to_tag.is_some();
+    let wait_for_previous = is_restart_clean || restarted_config || updated_to_tag.is_some();
 
     let wake_msg = unsafe { RegisterWindowMessageW(to_wide(WAKE_INSTANCE_MSG).as_ptr()) };
     WM_WAKE_INSTANCE.store(wake_msg, Ordering::Relaxed);
@@ -302,11 +409,24 @@ fn main() {
 
     updater::cleanup_old_update_files();
 
-    let mut user_data_dir = env::var("LOCALAPPDATA")
+    let mut app_dir = env::var("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|_| env::temp_dir());
-    user_data_dir.push("ZaloLite");
-    user_data_dir.push("UserData");
+    app_dir.push("ZaloLite");
+    let _ = fs::create_dir_all(&app_dir);
+    let _ = APP_DIR.set(app_dir.clone());
+
+    let config_path = app_dir.join("config.ini");
+    let _ = CONFIG_PATH.set(config_path.clone());
+    let mut app_config = AppConfig::load(&config_path);
+    if !config_path.exists() {
+        let _ = app_config.save(&config_path);
+    }
+    app_config.apply_cli_overrides(&args);
+    app_config.apply_fixed_runtime_env();
+    let _ = APP_CONFIG.set(Mutex::new(app_config.clone()));
+
+    let user_data_dir = app_dir.join("UserData");
     let _ = fs::create_dir_all(&user_data_dir);
     let _ = USER_DATA_DIR.set(user_data_dir.clone());
 
@@ -350,26 +470,14 @@ fn main() {
     }
 
     let mut web_context = WebContext::new(Some(user_data_dir));
+    let browser_args = build_browser_args(BrowserArgsProfile::ZaloLite, &app_config);
+    let tracking_level = app_config.tracking_prevention;
 
-    // Balanced Chromium flags: keeps RAM/disk low while allowing fast image/avatar caching & CDN preconnect.
-    let browser_args = [
-        "--renderer-process-limit=2",
-        "--disk-cache-size=41943040",
-        "--media-cache-size=20971520",
-        "--disable-crash-reporter",
-        "--disable-component-update",
-        "--disable-domain-reliability",
-        "--disable-sync",
-        "--no-pings",
-        "--disable-features=Translate,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion",
-        "--enable-features=msWebView2BrowserHitTransparent",
-    ]
-    .join(" ");
-
+    // Build without `.with_url()` or `.with_initialization_script()` so we can apply lean COM
+    // settings, strip `wry`'s non-configurable `window.ipc` global, register Zalo AdBlock, and
+    // attach network AdBlock BEFORE the initial navigation begins.
     let webview = match WebViewBuilder::with_web_context(&mut web_context)
-        .with_url("https://chat.zalo.me/")
         .with_additional_browser_args(&browser_args)
-        .with_initialization_script(adblock::ZALO_ADBLOCK_SCRIPT)
         .with_clipboard(true)
         .with_new_window_req_handler(|url: String| {
             if is_zalo_or_internal_url(&url) {
@@ -411,7 +519,11 @@ fn main() {
     {
         Ok(wv) => {
             if let Ok(core) = unsafe { wv.controller().CoreWebView2() } {
+                core_webview::apply_lean_settings(&core, tracking_level);
+                core_webview::strip_wry_ipc_global(&core);
+                core_webview::add_init_script(&core, adblock::ZALO_ADBLOCK_SCRIPT);
                 adblock::attach_network_adblock(&core);
+                core_webview::navigate(&core, "https://chat.zalo.me/");
             }
             wv
         }
@@ -450,6 +562,18 @@ fn main() {
                 &format!(
                     "Đã giải phóng {:.1} MB! Dữ liệu còn lại: {:.1} MB (đã bật nén NTFS).",
                     freed_mb, remain_mb
+                ),
+            );
+        } else if restarted_config {
+            show_tray_balloon(
+                hwnd,
+                TRAY_UID,
+                "Zalo Lite - Đã áp dụng tối ưu mới",
+                &format!(
+                    "GPU: {} | Low-RAM: {} | Tracking: {}",
+                    if app_config.disable_gpu { "Tắt" } else { "Bật" },
+                    if app_config.low_ram_mode { "Bật" } else { "Tắt" },
+                    app_config.tracking_prevention.as_str()
                 ),
             );
         } else if let Some(ref tag) = updated_to_tag {
@@ -503,8 +627,18 @@ fn main() {
                         ShowWindow(hwnd, SW_HIDE);
                     }
                     let _ = webview.set_memory_usage_level(MemoryUsageLevel::Low);
-                    trim_all_processes_memory();
+                    if !is_zalo_playing_audio(&webview) {
+                        set_all_processes_efficiency_mode(true);
+                        trim_all_processes_memory();
+                    }
                 }
+            }
+            Event::WindowEvent {
+                event: WindowEvent::Focused(true),
+                ..
+            } => {
+                // Synchronously exit Efficiency Mode if restored via Taskbar click or Alt+Tab
+                set_all_processes_efficiency_mode(false);
             }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
@@ -513,7 +647,14 @@ fn main() {
                 window.set_visible(false);
                 IS_WINDOW_VISIBLE.store(false, Ordering::Relaxed);
                 let _ = webview.set_memory_usage_level(MemoryUsageLevel::Low);
-                std::thread::spawn(trim_all_processes_memory);
+                if !is_zalo_playing_audio(&webview) {
+                    std::thread::spawn(|| {
+                        set_all_processes_efficiency_mode(true);
+                        trim_all_processes_memory();
+                    });
+                } else {
+                    set_all_processes_efficiency_mode(false);
+                }
             }
             Event::UserEvent(user_event) => match user_event {
                 UserEvent::ToggleWindow => {
@@ -521,8 +662,17 @@ fn main() {
                         window.set_visible(false);
                         IS_WINDOW_VISIBLE.store(false, Ordering::Relaxed);
                         let _ = webview.set_memory_usage_level(MemoryUsageLevel::Low);
-                        std::thread::spawn(trim_all_processes_memory);
+                        if !is_zalo_playing_audio(&webview) {
+                            std::thread::spawn(|| {
+                                set_all_processes_efficiency_mode(true);
+                                trim_all_processes_memory();
+                            });
+                        } else {
+                            set_all_processes_efficiency_mode(false);
+                        }
                     } else {
+                        // Synchronously restore normal priority BEFORE showing window
+                        set_all_processes_efficiency_mode(false);
                         let _ = webview.set_memory_usage_level(MemoryUsageLevel::Normal);
                         window.set_visible(true);
                         window.set_minimized(false);
@@ -536,6 +686,8 @@ fn main() {
                     }
                 }
                 UserEvent::ShowWindow => {
+                    // Synchronously restore normal priority BEFORE showing window
+                    set_all_processes_efficiency_mode(false);
                     let _ = webview.set_memory_usage_level(MemoryUsageLevel::Normal);
                     window.set_visible(true);
                     window.set_minimized(false);
@@ -567,6 +719,44 @@ fn main() {
                                 "Đã TẮT tạm thời chặn quảng cáo."
                             },
                         );
+                    }
+                }
+                UserEvent::ToggleDisableGpu => {
+                    if let (Some(cfg_lock), Some(cfg_path)) = (APP_CONFIG.get(), CONFIG_PATH.get())
+                    {
+                        if let Ok(mut cfg) = cfg_lock.lock() {
+                            cfg.disable_gpu = !cfg.disable_gpu;
+                            let _ = cfg.save(cfg_path);
+                        }
+                    }
+                    restart_self_with_arg(hwnd, instance_mutex, "--restarted-config", control_flow);
+                }
+                UserEvent::ToggleLowRamMode => {
+                    if let (Some(cfg_lock), Some(cfg_path)) = (APP_CONFIG.get(), CONFIG_PATH.get())
+                    {
+                        if let Ok(mut cfg) = cfg_lock.lock() {
+                            cfg.low_ram_mode = !cfg.low_ram_mode;
+                            let _ = cfg.save(cfg_path);
+                        }
+                    }
+                    restart_self_with_arg(hwnd, instance_mutex, "--restarted-config", control_flow);
+                }
+                UserEvent::ToggleStrictTracking => {
+                    if let (Some(cfg_lock), Some(cfg_path)) = (APP_CONFIG.get(), CONFIG_PATH.get())
+                    {
+                        if let Ok(mut cfg) = cfg_lock.lock() {
+                            cfg.tracking_prevention = match cfg.tracking_prevention {
+                                TrackingPreventionLevel::Balanced => TrackingPreventionLevel::Strict,
+                                TrackingPreventionLevel::Strict => TrackingPreventionLevel::Balanced,
+                            };
+                            let _ = cfg.save(cfg_path);
+                        }
+                    }
+                    restart_self_with_arg(hwnd, instance_mutex, "--restarted-config", control_flow);
+                }
+                UserEvent::OpenConfigFolder => {
+                    if let Some(dir) = APP_DIR.get() {
+                        open_folder_in_explorer(dir);
                     }
                 }
                 UserEvent::TrimRamNow => {
@@ -610,17 +800,7 @@ fn main() {
                         None
                     };
                     if let Some(arg) = flag {
-                        if let Ok(exe) = env::current_exe() {
-                            let _ = Command::new(exe).arg(arg).spawn();
-                            unsafe {
-                                let _ = UnregisterHotKey(hwnd, HOTKEY_ALT_Z);
-                                remove_tray_icon(hwnd, TRAY_UID);
-                                if !instance_mutex.is_null() {
-                                    CloseHandle(instance_mutex);
-                                }
-                            }
-                            *control_flow = ControlFlow::Exit;
-                        }
+                        restart_self_with_arg(hwnd, instance_mutex, arg, control_flow);
                     }
                 }
                 UserEvent::CheckForUpdates => {
@@ -775,9 +955,16 @@ fn main() {
                     }
                 }
                 UserEvent::PeriodicTrim => {
-                    // Only trim working set when hidden to avoid evicting decoded images during active chat!
+                    // Only apply EcoQoS & trim working set while hidden/minimized AND no Zalo call/audio is playing
                     if !IS_WINDOW_VISIBLE.load(Ordering::Relaxed) || window.is_minimized() {
-                        std::thread::spawn(trim_all_processes_memory);
+                        if !is_zalo_playing_audio(&webview) {
+                            std::thread::spawn(|| {
+                                set_all_processes_efficiency_mode(true);
+                                trim_all_processes_memory();
+                            });
+                        } else {
+                            set_all_processes_efficiency_mode(false);
+                        }
                     }
                 }
                 UserEvent::ExitApp => {
