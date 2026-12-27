@@ -7,6 +7,10 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/youtube.png");
     println!("cargo:rerun-if-changed=assets/messenger.png");
     println!("cargo:rerun-if-changed=assets/facebook.png");
+    println!("cargo:rerun-if-changed=assets/telegram.png");
+    println!("cargo:rerun-if-changed=assets/instagram.png");
+    println!("cargo:rerun-if-changed=assets/gemini.png");
+    println!("cargo:rerun-if-changed=assets/sheets.png");
     println!("cargo:rerun-if-changed=assets/hub_blades.png");
     if env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() == "windows" {
         let mut res = winres::WindowsResource::new();
@@ -14,7 +18,7 @@ fn main() {
         res.set("ProductName", "Social Lite (Rust Edition)");
         res.set(
             "FileDescription",
-            "Social Lite - All-in-One Zalo, YouTube, Messenger & Facebook (Ultra Low RAM)",
+            "Social Lite - All-in-One 8-in-1 Hub (Zalo, YouTube, Messenger, Facebook, Telegram, Instagram, Gemini, Google Sheets)",
         );
         res.set("LegalCopyright", "MIT License");
         let _ = res.compile();

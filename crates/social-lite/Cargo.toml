@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Social Lite - Ultra-lightweight All-in-One Rust & WebView2 hub for Zalo, YouTube, Messenger, and Facebook"
+description = "Social Lite - Ultra-lightweight All-in-One 8-in-1 Rust & WebView2 hub for Zalo, YouTube, Messenger, Facebook, Telegram, Instagram, Chat Gemini, and Google Sheets"
 build = "build.rs"
 
 [dependencies]
